@@ -765,6 +765,26 @@ test("a hand-back lists the fields still open, so the person and the Application
   ]);
 });
 
+test("a field question lists every field still open, with its options, so a run can ask them together", async () => {
+  const { request } = scripted({ tool_calls: [call("ask_user", { question: "Are you at least 18 years of age?", ref: "e2" })] });
+  const obs = observation([
+    el("e1", "textbox", "Name", { value: "Asha Kumar" }),
+    el("e2", "radio", "Yes", { group: "Are you at least 18 years of age?" }),
+    el("e3", "radio", "No", { group: "Are you at least 18 years of age?" }),
+    el("e4", "combobox", "Country", { options: ["India", "Germany"] }),
+    el("e5", "textbox", "Referral", { required: false }),
+  ]);
+  const plan = await make(request)(body(obs));
+  assert.equal(plan.status, "ask_user");
+  assert.equal(plan.question.ref, "e2");
+  assert.deepEqual(plan.unresolved.map(({ label, required, options }) => ({ label, required, options })), [
+    { label: "Are you at least 18 years of age?", required: true, options: ["Yes", "No"] },
+    { label: "Country", required: true, options: ["India", "Germany"] },
+    { label: "Referral", required: false, options: undefined },
+  ]);
+  assert.ok(plan.unresolved.every((f) => f.ref));
+});
+
 test("done may leave a required field the user declined after being asked", async () => {
   const { request } = scripted(
     { tool_calls: [call("ask_user", { question: "Who is your current employer?", ref: "e1" })] },

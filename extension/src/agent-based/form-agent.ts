@@ -9,7 +9,7 @@
 import { addTypedLinks, fetchPage as readPage, isTypedLink, normalizeLink } from "../shared/web-fetch.js";
 import { createGuards, newGuardState, questionKey } from "./agent-guards.js";
 import { buildSystem, snapshotText, snapElement, stubText } from "./agent-prompt.js";
-import { scanFields, isChoiceOption } from "../page-control/commands.js";
+import { scanFields, isChoiceOption, optionsOf } from "../page-control/commands.js";
 import { Annotation, END, START, StateGraph } from "./langgraph.js";
 import { hasApplicationFields } from "../page-control/loop.js";
 import { clickAtRef, describeAction, describeResult, findElements, briefElement, normalizeObservation } from "./tools.js";
@@ -485,6 +485,16 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       response.unresolved = scanned.fields.filter((f: any) => f.role !== "file" || f.required)
         .filter((f: any) => missingRefs.has(f.ref) || !String(f.value ?? "").trim() || f.value === "false" || ("error" in f && f.error))
         .map((f: any) => ({ label: f.name || "the open field", required: Boolean(f.required) }));
+    } else if (response.status === "ask_user" && response.question?.ref) {
+      // A field question also lists every other field still open on the page, so a run that stops for answers can put
+      // them all to the person together instead of one per session.
+      const left = attention(obs);
+      const item = (f: any, required: boolean) => {
+        const el = obs.elements.find((e: any) => e.ref === f.ref) ?? f;
+        const choices = (el.group ? optionsOf(obs.elements, el).map((m: any) => m.name) : Array.isArray(el.options) ? el.options : []).filter(Boolean).slice(0, 30);
+        return { ref: f.ref, label: el.group || el.name || "the open field", role: el.role, required, ...(choices.length ? { options: choices } : {}) };
+      };
+      response.unresolved = [...left.required.map((f: any) => item(f, true)), ...left.optional.map((f: any) => item(f, false))].filter((f: any) => f.role !== "file");
     }
     note("plan", { status: response.status, actions: response.actions.map((a: any) => ({ type: a.type, ref: a.ref })) });
     try { options.onState?.(clone(st)); } catch { /* saving is best effort */ }
