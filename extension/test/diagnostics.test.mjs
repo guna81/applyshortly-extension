@@ -39,6 +39,16 @@ test('another account cannot receive pending diagnostics', async () => {
   assert.equal(data.browserDiagnosticQueue, undefined);
 });
 
+test('a platform with diagnostics disabled clears the queue, an outage keeps it', async () => {
+  const data = storage();
+  const outage = { baseUrl: 'https://app.example', token: 'first', diagnostic: async () => { throw { status: 503, message: 'Service Unavailable' }; } };
+  await queueDiagnostic(outage, batch);
+  await flushDiagnostics(outage);
+  assert.equal(data.browserDiagnosticQueue.items.length, 1);
+  await flushDiagnostics({ ...outage, diagnostic: async () => { throw { status: 503, message: 'Browser diagnostics are disabled' }; } });
+  assert.equal(data.browserDiagnosticQueue, undefined);
+});
+
 test('expired reports and revoked credentials are discarded', async () => {
   const data = storage();
   const bridge = { baseUrl: 'https://app.example', token: 'first', diagnostic: async () => { throw { status: 401 }; } };

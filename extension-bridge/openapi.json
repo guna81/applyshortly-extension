@@ -1942,7 +1942,7 @@
           },
           "credits": {
             "title": "Credits",
-            "type": "integer"
+            "type": "number"
           },
           "email": {
             "title": "Email",

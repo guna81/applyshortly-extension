@@ -96,7 +96,10 @@ test("the chat carries on through the form only where filling in place can't fin
   assert.equal(P.navigationNeeded({ total: 0, bigFrame: true }), "frame");
   assert.equal(P.navigationNeeded({ total: 8, hasSubmit: true, bigFrame: true }), null); // its own form and a video
 
-  assert.match(P.handoffText("steps"), /more than one step.*ask here when I need you.*debugging.*one apply run/);
+  assert.match(P.handoffText("steps"), /more than one step.*ask here when I need you.*debugging.*credits only for the AI it actually needs/);
+  assert.equal(P.formatCredits(12.3456), "12.35");
+  assert.equal(P.formatCredits(0.004), "<0.01");
+  assert.equal(P.formatCredits(undefined), "0");
   assert.match(P.handoffText("none", { autoSubmit: true }), /can't see a form.*every required answer is complete.*cancellable countdown/);
 
   for (const ask of ["go to the next page", "Next step", "do the rest", "fill the rest of the form", "continue the form", "click next"]) {

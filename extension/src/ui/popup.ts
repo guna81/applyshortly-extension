@@ -108,7 +108,7 @@ async function render(s, { notFound = false } = {}) {
   }
   const connSummary = s.ai?.mode === "personal"
     ? "Re-enter AI key in extension settings"
-    : `${provider} · ${s.credits ?? 0} credits`;
+    : `${provider} · ${P?.formatCredits?.(s.credits) ?? (s.credits ?? 0)} credits`;
   setConn("good", connSummary);
   $("conn").title = [s.name, connSummary].filter(Boolean).join(" — ");
   const saved = await chrome.storage.local.get(["autoApply", "aiDrafts", "fillOptional", "autoShowLauncher", "extensionEngine"]);

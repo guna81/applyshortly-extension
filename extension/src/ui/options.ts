@@ -91,8 +91,8 @@ async function test() {
       showConn("good", `Connected as ${s.name ?? s.email ?? "your account"}`, "You're ready to autofill.");
     }
     const plan = s.plan ? s.plan[0].toUpperCase() + s.plan.slice(1) : "Account";
-    $("accountSummary").textContent = s.billingEnabled === false ? `${s.email} · No credit charges` : `${s.email} · ${plan} plan · ${s.credits ?? 0} credits available`;
-    $("aiMode").textContent = s.ai?.mode === "personal" ? "Server-stored keys are disabled. Re-enter your key below to use it on this device, or explicitly choose credits." : s.billingEnabled === false ? "ApplyShortly AI — no credit charges." : `ApplyShortly credits: ${s.credits ?? 0} available.`;
+    $("accountSummary").textContent = s.billingEnabled === false ? `${s.email} · No credit charges` : `${s.email} · ${plan} plan · ${P?.formatCredits?.(s.credits) ?? (s.credits ?? 0)} credits available`;
+    $("aiMode").textContent = s.ai?.mode === "personal" ? "Server-stored keys are disabled. Re-enter your key below to use it on this device, or explicitly choose credits." : s.billingEnabled === false ? "ApplyShortly AI — no credit charges." : `ApplyShortly credits: ${P?.formatCredits?.(s.credits) ?? (s.credits ?? 0)} available. They pay for the AI tokens each form actually uses.`;
     // Automatic connections share this browser's website session; manual keys stand alone.
     $("logoutHint").textContent = s.connectionType === "automatic" ? "Logging out also signs this browser out of the ApplyShortly website." : "Logging out revokes this extension's API key.";
     const custom = await send("customAISettings");

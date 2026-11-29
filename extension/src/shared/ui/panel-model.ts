@@ -301,11 +301,19 @@
     asked: "OK, I'll carry on through the form.",
   };
 
+  /** A credit balance for display. Credits follow real AI token cost, so they can be fractional:
+   * up to 2 decimals, "<0.01" for a tiny non-zero amount, 0 when unknown. */
+  function formatCredits(value: unknown): string {
+    const n = typeof value === "number" && Number.isFinite(value) ? value : 0;
+    if (n !== 0 && Math.abs(n) < 0.01) return n < 0 ? "-<0.01" : "<0.01";
+    return n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  }
+
   /** What the chat says as it starts driving the tab. */
   function handoffText(reason: string, { autoSubmit = false }: any = {}): string {
     return [
       HANDOFF[reason] ?? HANDOFF.asked,
-      "I'll ask here when I need you. Chrome shows a “started debugging” bar while I click through, and it uses one apply run of credits.",
+      "I'll ask here when I need you. Chrome shows a “started debugging” bar while I click through, and it uses credits only for the AI it actually needs.",
       autoSubmit ? "Once every required answer is complete, Auto submit will resume with its cancellable countdown." : "",
     ].filter(Boolean).join(" ");
   }
@@ -534,6 +542,6 @@
 
   (globalThis as any).JobHuntPanel = {
     summarize, autoApplyBlockers, missingRequired, readinessNote, loginWall, looksLikeApplicationForm, friendlyError, sourceLabel, assistantFields, assistantGreeting, chatHistory,
-    groundedDraft, nextPrompt, promptTarget, directAnswer, openQuestions, draftable, isDraftRequest, isPlainAnswer, isNavigateRequest, navigationNeeded, handoffText, agentAsk, ON_PAGE_REPLY, CONTINUE_REPLY, LOCAL_REPLIES, DRAFT_REPLY, SKIP_REPLY, AGREE_REPLY, SHOW_REPLY, DONE_REPLY,
+    groundedDraft, nextPrompt, promptTarget, directAnswer, openQuestions, draftable, isDraftRequest, isPlainAnswer, isNavigateRequest, navigationNeeded, handoffText, formatCredits, agentAsk, ON_PAGE_REPLY, CONTINUE_REPLY, LOCAL_REPLIES, DRAFT_REPLY, SKIP_REPLY, AGREE_REPLY, SHOW_REPLY, DONE_REPLY,
   };
 })();

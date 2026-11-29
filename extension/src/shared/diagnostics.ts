@@ -60,8 +60,11 @@ export function flushDiagnostics(bridge: DiagnosticBridge): Promise<void> {
         try {
           await bridge.diagnostic(items[0].batch);
         } catch (error: unknown) {
-          const err = error as { status?: number };
-          if (err.status === 401 || err.status === 403) {
+          const err = error as { status?: number; message?: string };
+          // 401/403: revoked credentials. 503 "diagnostics are disabled": the platform has
+          // collection turned off, so drop the queue instead of retrying it on every agent step.
+          const disabled = err.status === 503 && /diagnostics are disabled/i.test(String(err.message || ""));
+          if (err.status === 401 || err.status === 403 || disabled) {
             await clearDiagnosticQueue();
             return;
           }
