@@ -45,6 +45,35 @@ test("a final submit, sign-in or payment click is refused; an apply or next clic
   assert.equal(vet(ctx, obs, { type: "click", ref: "e3" }).ok, true);
 });
 
+test("on a job listing marked Applied, Apply again (a link to the employer's form or a button) passes", () => {
+  const ctx = setup();
+  const obs = page([
+    el("l", "link", "Apply again", { href: "https://careers.employer.example/jobs/123/apply" }),
+    el("b", "button", "Apply again"),
+  ], { url: "https://board.example/jobs/123", text: "Machine Learning Engineer at Example Co. Applied 2 days ago. Apply again" });
+  assert.equal(vet(ctx, obs, { type: "click", ref: "l" }).ok, true);
+  assert.equal(vet(ctx, obs, { type: "click", ref: "b" }).ok, true);
+});
+
+test("after a reopen, the listing's Apply link to the employer's form passes; mid-form a link off the site is still refused", () => {
+  // A reopen restores the guard state: the fields written on the employer's form in the earlier
+  // session are not writes on the listing, so its Apply link is not refused as "the page already has a form".
+  const ctx = setup();
+  ctx.state.wrote.push(JSON.stringify(["https://job-boards.greenhouse.io/acme/jobs/1", null, null, "", "First Name", null, "textbox"]));
+  const listing = page([el("l", "link", "Apply now", { href: "https://job-boards.greenhouse.io/acme/jobs/1" })], { url: "https://www.acme.example/careers/positions/1", text: "Machine Learning Engineer. Apply now" });
+  assert.equal(vet(ctx, listing, { type: "click", ref: "l" }).ok, true);
+  // On the form's own site, after writing there, a link to another site still needs the user.
+  const form = page([el("x", "link", "Our blog", { href: "https://blog.acme.example/" })], { url: "https://job-boards.greenhouse.io/acme/jobs/1" });
+  assert.match(vet(ctx, form, { type: "click", ref: "x" }).error, /already has a form/i);
+});
+
+test("select on a plain text box passes (it may suggest matches as you type); on a button it is refused", () => {
+  const ctx = setup();
+  const obs = page([el("loc", "textbox", "Current location"), el("b", "button", "Add")]);
+  assert.equal(vet(ctx, obs, { type: "select", ref: "loc", text: "Austin, Texas, United States" }).ok, true);
+  assert.match(vet(ctx, obs, { type: "select", ref: "b", text: "x" }).error, /not a dropdown/i);
+});
+
 test("a forward button on the last step counts as the final submit", () => {
   const ctx = setup();
   const obs = page([el("e1", "button", "Continue")], { text: "Step 3 of 3 Review your answers" });

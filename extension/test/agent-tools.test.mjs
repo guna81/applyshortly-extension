@@ -21,3 +21,10 @@ test('tools.js: find returns the controls whose label, group, role or options ma
   assert.deepEqual(findElements(obs, 'germany').map((e) => e.ref), ['b']);
   assert.equal(findElements(obs, '').length, 2);
 });
+
+test('tools.js: ask_user requires ref, question, and notes for queued-field context', () => {
+  const ask = TOOL_CATALOG.find((t) => t.name === 'ask_user');
+  assert.ok(ask);
+  assert.equal(ask.input_schema.properties.notes.type, 'array');
+  assert.deepEqual(ask.input_schema.required, ['ref', 'question', 'notes']);
+});

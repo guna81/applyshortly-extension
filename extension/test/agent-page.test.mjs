@@ -663,6 +663,36 @@ test("observe: invisible CAPTCHA containers are not visible challenges", () => {
   assert.deepEqual(observe().blockers, []);
 });
 
+test("observe: an hCaptcha container with only hidden frames (Lever, run until submit) is not a challenge; a widget with a box is", () => {
+  const frame = (n) => `<iframe title="Widget containing checkbox for hCaptcha security challenge" src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha-enclave.html#frame=enclave&n=${n}" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; visibility: hidden;"></iframe>`;
+  const { doc, observe, win } = page(`<label>Email<input type="email"></label><div id="h-captcha" class="h-captcha" data-sitekey="k">${frame(1)}${frame(2)}</div>`);
+  const box = doc.querySelector(".h-captcha");
+  box.getClientRects = () => [{ width: 640, height: 0 }];
+  assert.deepEqual(observe({ checkLayout: true }).blockers, []);
+  box.getClientRects = () => [{ width: 304, height: 78 }];
+  assert.deepEqual(observe({ checkLayout: true }).blockers, ["captcha"]);
+  win.close();
+});
+
+test("observe: checkboxes sharing a name under a caption div are one question named by the caption (Lever multiple-select)", () => {
+  const box = (v) => `<li><label><input type="checkbox" name="cards[x][field0]" value="${v}" required><span>${v}</span></label></li>`;
+  const { observe, win } = page(`<ul><li class="application-question"><div><div class="application-label multiple-select"><div class="text">Have you ever been previously employed by Example Co?<span>✱</span></div></div>
+    <div class="application-field required-field"><ul data-qa="checkboxes">${box("No")}${box("Yes - Intern")}${box("Yes - Full Time Employment")}</ul></div></div></li></ul>`);
+  const boxes = observe().elements.filter((e) => e.role === "checkbox");
+  assert.deepEqual(boxes.map((e) => e.name), ["No", "Yes - Intern", "Yes - Full Time Employment"]);
+  assert.ok(boxes.every((e) => /^Have you ever been previously employed by Example Co\?/.test(e.group) && e.required), JSON.stringify(boxes));
+  win.close();
+});
+
+test("observe: radios sharing a name under a caption div are named by the caption, not their first option (Lever multiple-choice)", () => {
+  const r = (v) => `<li><label><input type="radio" name="s[field0]" value="${v}"><span>${v}</span></label></li>`;
+  const { observe, win } = page(`<ul><li class="application-question"><div class="application-label multiple-choice"><div class="text">What best describes your gender?</div></div>
+    <div class="application-field"><ul data-qa="multiple-choice">${r("Woman")}${r("Man")}${r("Prefer not to disclose")}</ul></div></li></ul>`);
+  const radios = observe().elements.filter((e) => e.role === "radio");
+  assert.deepEqual(radios.map((e) => e.group), Array(3).fill("What best describes your gender?"));
+  win.close();
+});
+
 test("holdsTyped reads through masks, separators and case", () => {
   const { A } = page("<input>");
   assert.equal(A.holdsTyped("+91 63818-68258", "+91 6381868258"), true);

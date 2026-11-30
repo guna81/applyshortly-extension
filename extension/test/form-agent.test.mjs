@@ -17,7 +17,7 @@ const call = (name, args = {}) => {
 const scripted = (...replies) => {
   const seen = [];
   const request = async (config, messages, maxTokens, look) => { seen.push({ messages, look }); const reply = replies.shift(); if (!reply) throw new Error("the script ran out of replies"); if (reply.tool_calls?.length) {
-    const terminal = reply.tool_calls.find((c) => ["ask_user", "done", "posting_gone"].includes(c.name));
+    const terminal = reply.tool_calls.find((c) => ["ask_user", "done", "posting_gone", "sign_in_required"].includes(c.name));
     reply.text = JSON.stringify(terminal?.fixtureResult ?? { message: reply.text || "Working on the form.", actions: [] });
   }
   return reply; };
@@ -119,6 +119,20 @@ test("the same question is never asked twice", async () => {
   const plan = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { user_reply: "555" }));
   assert.match(seen[2].look.results[0].content, /already asked/i);
   assert.equal(plan.status, "continue");
+});
+
+test("a question left unanswered (the session ended, or Continue with no answer) can be asked again after a reopen", async () => {
+  // First session: the agent asks, then the session ends before the user answers. Its state is saved.
+  let saved = null;
+  const first = scripted({ tool_calls: [call("ask_user", { question: "Do you require sponsorship?", ref: "e1" })] });
+  const obs = observation([el("e1", "textbox", "Sponsorship")]);
+  await make(first.request, { onState: (s) => { saved = s; } })(body(obs));
+  assert.ok(saved, "the state was saved");
+  // Reopen: a rebuilt agent with that state goes on without an answer, and may ask the question again.
+  const second = scripted({ tool_calls: [call("ask_user", { question: "Do you require sponsorship?", ref: "e1" })] });
+  const plan = await make(second.request, { state: saved })(body(observation(obs.elements, { observation_id: "obs-2" })));
+  assert.equal(plan.status, "ask_user", "the question is asked again");
+  assert.match(plan.question.text, /sponsorship/i);
 });
 
 test("done preserves the model summary when optional filling is disabled", async () => {
@@ -785,6 +799,42 @@ test("a field question lists every field still open, with its options, so a run 
   assert.ok(plan.unresolved.every((f) => f.ref));
 });
 
+test("posting instructions passed in ask_user.notes go with the other open fields", async () => {
+  const { request } = scripted({ tool_calls: [call("ask_user", {
+    question: "What is your notice period?", ref: "e1",
+    notes: [{ ref: "e2", note: 'Start with "I build for crypto"' }, { ref: "zz", note: "unknown ref" }, { ref: "e3", note: "" }],
+  })] });
+  const obs = observation([
+    el("e1", "textbox", "Notice period"),
+    el("e2", "textarea", "Why Coinbase?"),
+    el("e3", "textbox", "City"),
+  ]);
+  const plan = await make(request)(body(obs));
+  assert.equal(plan.status, "ask_user");
+  assert.deepEqual(plan.unresolved.filter((f) => f.ref !== "e1").map(({ label, note }) => ({ label, note })), [
+    { label: "Why Coinbase?", note: 'Start with "I build for crypto"' },
+    { label: "City", note: undefined },
+  ]);
+  assert.equal(plan.question.notes, undefined); // kept off the question the panel shows
+});
+
+test("with Fill optional fields off, a field question lists only the required fields still open", async () => {
+  const { request } = scripted({ tool_calls: [call("ask_user", { question: "Are you at least 18 years of age?", ref: "e2" })] });
+  const obs = observation([
+    el("e1", "textbox", "Name", { value: "Asha Kumar" }),
+    el("e2", "radio", "Yes", { group: "Are you at least 18 years of age?" }),
+    el("e3", "radio", "No", { group: "Are you at least 18 years of age?" }),
+    el("e4", "textbox", "Notice period"),
+    el("e5", "textbox", "Referral", { required: false }),
+  ]);
+  const plan = await make(request, { fillOptional: false })(body(obs));
+  assert.equal(plan.status, "ask_user");
+  assert.deepEqual(plan.unresolved.map(({ label, required }) => ({ label, required })), [
+    { label: "Are you at least 18 years of age?", required: true },
+    { label: "Notice period", required: true },
+  ]);
+});
+
 test("done may leave a required field the user declined after being asked", async () => {
   const { request } = scripted(
     { tool_calls: [call("ask_user", { question: "Who is your current employer?", ref: "e1" })] },
@@ -796,6 +846,35 @@ test("done may leave a required field the user declined after being asked", asyn
   const plan = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { user_reply: "Please skip this question and move on." }));
   assert.equal(plan.status, "ready_for_review");
   assert.deepEqual(plan.unresolved, [{ label: "Current employer", required: true }]);
+});
+
+test("a required checkbox group the user declined is settled as one question, whichever option the question was asked on", async () => {
+  const q = "Have you ever been previously employed by Example Co?";
+  const { request } = scripted(
+    { tool_calls: [call("ask_user", { question: q, ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please answer the previous employment question on the page.", declined: ["e1"] })] },
+  );
+  const step = make(request);
+  const obs = observation([el("e1", "checkbox", "No", { group: q, checked: false }), el("e2", "checkbox", "Yes - Intern", { group: q, checked: false }), el("e3", "checkbox", "Yes - Full Time Employment", { group: q, checked: false })]);
+  await step(body(obs));
+  const plan = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { user_reply: "Please skip this question and move on." }));
+  assert.equal(plan.status, "ready_for_review");
+});
+
+test("after a select that matched no suggestion leaves its search text, picking the shown suggestion is not refused as an overwrite", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("select_option", { ref: "e1", text: "Austin, Texas, United States" })] },
+    { tool_calls: [call("select_option", { ref: "e1", text: "Austin, TX, USA" })] },
+    { tool_calls: [call("done", { summary: "Ready for review." })] },
+  );
+  const step = make(request);
+  const first = await step(body(observation([el("e1", "textbox", "Current location")])));
+  const id = first.actions[0].command_id ?? first.actions[0].id;
+  const left = observation([el("e1", "textbox", "Current location", { value: "Austin, Texas, United States" })], { observation_id: "obs-2" });
+  const second = await step(body(left, { results: [{ index: 0, command_id: id, ok: false, detail: 'No option matches "Austin, Texas, United States". Options shown: Austin, TX, USA' }] }));
+  assert.equal(second.status, "continue", JSON.stringify(seen.at(-1)?.look?.results));
+  assert.equal(second.actions[0].type, "select");
+  assert.equal(second.actions[0].text, "Austin, TX, USA");
 });
 
 test("done cannot leave a required field the user was never asked about", async () => {
@@ -839,4 +918,26 @@ test("system prompt tells the agent to include all earlier silent first-pass wri
   const system = seen[0].messages[0].content;
   assert.match(system, /across ALL first-pass write turns on this step/);
   assert.match(system, /including every field from earlier silent turns, not just the final turn's write/);
+});
+
+test("ask_user strips field action buttons (on_page/draft/skip) when ref is a navigation button, not a form field", async () => {
+  const { request } = scripted({
+    tool_calls: [call("ask_user", { ref: "e1", question: 'Please open the application form using "Apply now," then continue here.', actions: ["on_page", "draft", "skip"] })],
+  });
+  const plan = await make(request)(body(observation([el("e1", "button", "Apply now")])));
+  assert.equal(plan.status, "ask_user");
+  assert.deepEqual(plan.question.actions, []);
+});
+
+// Added 2026-11-30. A login/OTP popup with one email box is not the application: the agent hands it to the user instead of done.
+test("sign_in_required hands the page to the user as a sign-in blocker, never ready for review", async () => {
+  const { request, seen } = scripted({ tool_calls: [call("sign_in_required", { reason: "This page asks you to log in with a one-time code first." })] }, { tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] });
+  const step = make(request);
+  const plan = await step(body(observation([el("e1", "textbox", "Email or Mobile Number"), el("b1", "button", "Get OTP", { required: undefined })], { text: "Login here" })));
+  assert.equal(plan.status, "ask_user");
+  assert.equal(plan.question.kind, "blocker");
+  assert.match(plan.question.text, /^Sign-in required/, "the runner reads this wording as needs_login");
+  assert.match(plan.message, /one-time code/);
+  await step(body(observation([el("e1", "textbox", "First name")], { observation_id: "obs-2" })));
+  assert.match(seen[1].look.results[0].content, /Continue without answering|Look at the page again/i, "after Continue the model looks at the page again");
 });

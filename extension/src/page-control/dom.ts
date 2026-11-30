@@ -162,6 +162,8 @@
       const label = cf7.parentElement?.querySelector('label');
       if (label && !cf7.contains(label)) return cleanLabel(label.textContent);
     }
+    // `el` may be one input or a whole option group (checkboxes sharing a name): climb while the parent holds no field but ours.
+    const own = (el.matches("input, select, textarea") ? 1 : 0) + el.querySelectorAll("input, select, textarea").length;
     let node = el;
     for (let depth = 0; node && depth < 10; depth++, node = node.parentElement) {
       for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
@@ -173,7 +175,7 @@
         if (sib.querySelector("input, select, textarea") || sib.matches("input, select, textarea")) break;
       }
       const parent = node.parentElement;
-      if (parent && parent.querySelectorAll("input, select, textarea").length > 1) break;
+      if (parent && parent.querySelectorAll("input, select, textarea").length > Math.max(own, 1)) break;
     }
     return "";
   }
@@ -387,7 +389,10 @@
     for (const radios of radioGroups.values()) {
       const first = radios[0];
       const group = first.closest('fieldset, [role="radiogroup"]');
-      const label = group ? labelOf(group) || labelOf(first) : nearbyLabel(first) || labelOf(first);
+      // No fieldset: the question's caption sits beside the smallest element holding every option, not beside the first option.
+      let common = radios.length > 1 ? first.parentElement : null;
+      while (common && !radios.every((r) => common.contains(r))) common = common.parentElement;
+      const label = group ? labelOf(group) || labelOf(first) : (common && nearbyLabel(common)) || nearbyLabel(first) || labelOf(first);
       const options = radios.map((r) => ({ text: labelOfOption(r), el: r }));
       fields.push({ kind: "radio", el: first, label, required: radios.some(isRequired), options });
     }

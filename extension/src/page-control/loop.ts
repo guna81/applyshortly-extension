@@ -106,9 +106,11 @@ const BUSY_RETRIES = [1000, 2500];
  * One step request. "Already running" (409) is the platform's session lock: it can answer that
  * while it still finishes this very decision. Sent again with the same request_id, the finished
  * decision comes back from its cache instead of the run ending. Other 409s are not retried.
+ * Nor is 504: the platform sends it when one model turn ran past its overall deadline, so the
+ * provider already had minutes and another try would only make the user wait as long again.
  */
 export function transientStepError(error) {
-  return error instanceof TypeError || [408, 429, 502, 503, 504].includes(error?.status);
+  return error instanceof TypeError || [408, 429, 502, 503].includes(error?.status);
 }
 
 export async function stepWithRetry(step, body, waits = BUSY_RETRIES) {
@@ -830,6 +832,8 @@ export class Agent {
     for (let pauses = 0; ; pauses++) {
       try { return await attempt(); }
       catch (error) {
+        // The platform's per-run budget is spent: retrying cannot help and the provider is not at fault.
+        if (/\brun limit\b/i.test(String(explain(error)))) throw new Error("The form agent reached its limit for this application, so it stopped. Finish the remaining fields on the page.");
         if (!transientStepError(error) || (!local && !body.request_id) || this.stopped || pauses >= 3 || (this.planner === "platform" && this.fallbackStep)) throw error;
         this.pause();
         const detail = String(explain(error)).slice(0, 200);

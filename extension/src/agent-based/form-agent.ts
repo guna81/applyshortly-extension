@@ -134,13 +134,17 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
             : item.type === "run_js" ? ` returned ${cut(JSON.stringify(shown?.value ?? null), 1500)}`
             : item.type === "options" ? ` ${cut(JSON.stringify(shown ?? null), 1500)}`
             : fresh && ["type", "select", "check"].includes(item.type) && (shown?.value_after ?? shown?.value ?? shown?.checked) === undefined ? `. The page now shows ${JSON.stringify(cut(fresh.value ?? (fresh.checked !== undefined ? String(fresh.checked) : ""), 200))}` : "";
-          lines.push(`${r.ok !== false && ["type", "select", "check"].includes(item.type) ? `${item.type} ${item.ref}` : item.desc} → ${r.ok === false ? `failed: ${cut(r.detail, 200)}` : describeResult(r)}${extra}`);
+          // Typed text that vanished: the box only keeps a choice from its suggestions.
+          const cleared = item.type === "type" && fresh?.role === "textbox" && !String(fresh.value ?? "").trim() && (r.ok === false || shown?.verified === false)
+            ? " The page cleared the typed text: this box likely keeps only a pick from its suggestions; use select_option with the text." : "";
+          lines.push(`${r.ok !== false && ["type", "select", "check"].includes(item.type) ? `${item.type} ${item.ref}` : item.desc} → ${r.ok === false ? `failed: ${cut(r.detail, 200)}` : describeResult(r)}${extra}${cleared}`);
           const pendingPicker = Boolean(shown?.picker_open || shown?.search_pending);
           if (r.ok === false || (shown?.verified === false && !shown?.changed && !pendingPicker)) error = true;
           if (["type", "select", "check"].includes(item.type)) {
             if (r.ok !== false && shown?.verified === true) delete st.unverified[item.ref];
             else st.unverified[item.ref] = true;
           }
+          if (["type", "select"].includes(item.type) && !(r.ok !== false && shown?.verified === true)) guards.noteAttempt(st.gs, obs, item.ref);
           if (r.ok !== false && shown?.verified === true && ["type", "select", "check"].includes(item.type)) {
             guards.noteWrite(st.gs, obs, item.ref);
             const verified = obs.elements.find((e: any) => e.ref === item.ref);
@@ -166,7 +170,13 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           // The field's identity from when it was asked: refs can shift when the page changes before the reply arrives.
           st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000) });
           content = `The user answered: ${JSON.stringify(cut(body.user_reply, 1000))}. This answer is final; use it. If it declines or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined.`;
-        } else content = body.user_message ? "The user sent a conversational message, not a field answer. Respond to that message; do not record it as an answer or fill the pending field from it." : "The user pressed Continue without answering (they may have dealt with it on the page). Look at the page again.";
+        } else {
+          content = body.user_message ? "The user sent a conversational message, not a field answer. Respond to that message; do not record it as an answer or fill the pending field from it." : "The user pressed Continue without answering (they may have dealt with it on the page). Look at the page again.";
+          // Not answered (a chat message, Continue, or a session that ended and was reopened): the question may be asked
+          // again. Answered and skipped fields keep their own refusals.
+          const key = questionKey(p.question);
+          st.asked = st.asked.filter((k: string) => k !== key);
+        }
         if (p.id) results.push({ id: p.id, content, is_error: false }); else notes.push(content);
       } else if (p.kind === "done") {
         if (body.user_reply) replyUsed = true;
@@ -263,6 +273,9 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         } else if (c.name === "posting_gone") {
           if (actions.length) { put("Not executed: the actions above run first. Call posting_gone again afterwards.", true); ended = true; continue; }
           terminal = { kind: "gone", id: c.id, reason: cut(args.reason, 1000).trim() || message.result.message }; ended = true;
+        } else if (c.name === "sign_in_required") {
+          if (actions.length) { put("Not executed: the actions above run first. Call sign_in_required again afterwards.", true); ended = true; continue; }
+          terminal = { kind: "signin", id: c.id, reason: cut(args.reason, 1000).trim() || message.result.message }; ended = true;
         } else if (c.name === "done") {
           if (actions.length) { put("Not executed: the actions above run first. Call done again afterwards.", true); ended = true; continue; }
           if (!hasApplicationFields(obs) && st.gs.wrote.length === 0 && Object.keys(st.filled).length === 0) {
@@ -318,6 +331,12 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         st.carry = results; st.pending = [{ kind: "done", id: terminal.id }]; st.refusedTurns = 0;
         return finish({ status: "failed", failure_code: "posting_gone", message: terminal.reason });
       }
+      if (terminal?.kind === "signin") {
+        // Like the page's own sign-in blocker: the user signs in on the page (or applies from their own browser), then Continue.
+        const text = "Sign-in required: this page asks you to sign in or verify with a code before the application. Sign in on the page, then Continue.";
+        st.carry = results; st.pending = [{ kind: "ask", id: terminal.id, ref: null, question: text }]; st.refusedTurns = 0;
+        return finish({ status: "ask_user", message: terminal.reason || text, question: { kind: "blocker", text } });
+      }
       if (terminal?.kind === "done") {
         st.carry = results; st.pending = [{ kind: "done", id: terminal.id }]; st.refusedTurns = 0;
         return finish({ status: "ready_for_review", message: terminal.summary || message.result.message });
@@ -364,8 +383,13 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     if (target && st.gs.answers[guards.identity(obs, target)] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[guards.identity(obs, target)])}. Use it.` };
     if (target && !guards.open(obs, target) && !target.invalid && !target.error) return { error: "That field already has an answer. Look at the snapshot, then continue with what is still empty." };
     if (st.questions >= MAX_QUESTIONS) return { error: "Enough questions were asked in this run. Leave the remaining fields for the user's review and call done." };
-    const actions = [...new Set(Array.isArray(args.actions) ? args.actions.filter((a: any) => ["draft", "skip", "on_page"].includes(a) && !(a === "skip" && target?.required === true)) : [])];
-    return { question: { kind: "question", ref: target ? target.ref : null, text, optional: target?.required === false, actions } };
+    const isField = Boolean(target && (guards.formRoles.includes(target.role) || isChoiceOption(target)));
+    const actions = isField
+      ? [...new Set(Array.isArray(args.actions) ? args.actions.filter((a: any) => ["draft", "skip", "on_page"].includes(a) && !(a === "skip" && target?.required === true)) : [])]
+      : [];
+    // How to answer the other open fields, from the posting or page, shown with their queued questions.
+    const notes = Array.isArray(args.notes) ? args.notes.filter((n: any) => isObject(n) && typeof n.ref === "string" && String(n.note ?? "").trim()).slice(0, 30).map((n: any) => ({ ref: n.ref, note: cut(n.note, 300).trim() })) : [];
+    return { question: { kind: "question", ref: target ? target.ref : null, text, optional: target?.required === false, actions, ...(notes.length ? { notes } : {}) } };
   };
 
   const findSavedAnswerId = (value: string): number | null => {
@@ -489,10 +513,12 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       // A field question also lists every other field still open on the page, so a run that stops for answers can put
       // them all to the person together instead of one per session.
       const left = attention(obs);
+      const notes: any[] = Array.isArray(plan.question?.notes) ? plan.question.notes : [];
       const item = (f: any, required: boolean) => {
         const el = obs.elements.find((e: any) => e.ref === f.ref) ?? f;
         const choices = (el.group ? optionsOf(obs.elements, el).map((m: any) => m.name) : Array.isArray(el.options) ? el.options : []).filter(Boolean).slice(0, 30);
-        return { ref: f.ref, label: el.group || el.name || "the open field", role: el.role, required, ...(choices.length ? { options: choices } : {}) };
+        const note = notes.find((n: any) => n.ref === f.ref || (el.group && obs.elements.some((e: any) => e.ref === n.ref && e.group === el.group)))?.note;
+        return { ref: f.ref, label: el.group || el.name || "the open field", role: el.role, required, ...(choices.length ? { options: choices } : {}), ...(note ? { note } : {}) };
       };
       response.unresolved = [...left.required.map((f: any) => item(f, true)), ...left.optional.map((f: any) => item(f, false))].filter((f: any) => f.role !== "file");
     }

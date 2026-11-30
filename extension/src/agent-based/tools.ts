@@ -15,7 +15,7 @@ export const TOOL_CATALOG = [
   tool("click", "Click a current element (never a final submit).", { ref: REF }, ["ref"]),
   tool("click_at", "Click a point of the screenshot that lies on exactly one observed control.", { x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 } }, ["x", "y"]),
   tool("type_text", "Replace a text field's value with its supported answer.", { ref: REF, text: TEXT }, ["ref", "text"]),
-  tool("select_option", "Choose a dropdown or picker option by its text.", { ref: REF, text: TEXT }, ["ref", "text"]),
+  tool("select_option", "Choose a dropdown or picker option by its text. On a text box that suggests matches as you type, it types the text and picks the matching suggestion.", { ref: REF, text: TEXT }, ["ref", "text"]),
   tool("check", "Set a checkbox, radio or yes/no choice.", { ref: REF, checked: { type: "boolean" } }, ["ref", "checked"]),
   tool("upload", "Attach the candidate's resume or cover letter.", { ref: REF, file: { type: "string", enum: ["resume", "cover_letter"] } }, ["ref", "file"]),
   tool("press_key", "Press a key on a focused control (Tab, Escape, Space, arrows; Enter only in an open dropdown).", { ref: REF, key: { type: "string" } }, ["ref", "key"]),
@@ -35,12 +35,14 @@ export const TOOL_CATALOG = [
   tool("read_console", "Read recent console errors and warnings of the page (read-only)."),
   tool("read_network", "Read recent failed requests: status, method and URL without query (read-only)."),
   tool("search_saved_answers", "Search the candidate's full saved Answer Bank for screening questions not listed in the inline top saved answers.", { query: TEXT }, ["query"]),
-  tool("ask_user", "Ask one specific field question. ALWAYS bind the current field or choice option ref. Pass optional UI buttons in actions (draft, skip, on_page).", {
+  tool("ask_user", "Ask one specific field question. ALWAYS bind the current field or choice option ref. question holds only that field's question, saved as the run's open question: a reply to the user's message goes in your text, not in question. Pass optional UI buttons in actions (draft, skip, on_page).", {
     ref: REF,
     question: { type: "string", maxLength: 1000 },
     actions: { type: "array", items: { type: "string", enum: ["draft", "skip", "on_page"] }, maxItems: 3 },
-  }, ["ref"]),
+    notes: { type: "array", maxItems: 30, description: "Required (pass [] when none apply). Context for answering OTHER open fields on this step, one per field ref, shown with those fields' questions: the job posting's or page's instruction (an exact phrase to start with, a word limit, a format), or the candidate's saved value with its currency or unit when the field asks for a different one.", items: { type: "object", properties: { ref: REF, note: { type: "string", maxLength: 300 } }, required: ["ref", "note"], additionalProperties: false } },
+  }, ["ref", "question", "notes"]),
   tool("posting_gone", "The job posting is closed, removed, or already applied (a 404 / \"not found\" page, \"position filled\", \"no longer accepting applications\", or the employer's own page saying \"already applied\" with no form) so there is no application form to fill. A job listing's \"Applied\" label or \"Apply again\" button is not one: follow it. Ends the run; never use it for a form that merely failed to load.", { reason: { type: "string", maxLength: 1000 } }),
+  tool("sign_in_required", "The page asks the user to sign in, register or verify with a one-time code (OTP) before any application form: an account login, sign-up or email/phone + \"Get OTP\"/\"Send code\" step. That is not the application and the user does it themselves. Hands the page to the user; never use done there.", { reason: { type: "string", maxLength: 1000 } }),
   tool("done", "Applicable required and enabled optional fields are settled; leave inapplicable conditional follow-ups blank. Hand over for review. Never submits. A required field the user declined after you asked stays blank for them: list its ref in declined and say once in summary that they must answer it on the page.", { summary: { type: "string", maxLength: 1000 }, declined: { type: "array", items: { type: "string" }, maxItems: 50 } }),
 ];
 

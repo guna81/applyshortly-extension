@@ -994,6 +994,17 @@ test("a busy 409 is sent again with the same request_id; other errors are not", 
   assert.equal(tries, 3);
 });
 
+test("a model turn past the platform's deadline (504) is not sent again; a 502 is", async () => {
+  let slow = 0;
+  const timedOut = async () => { slow++; throw new BridgeError(504, "The AI provider took too long to answer. Resume to try again."); };
+  await assert.rejects(stepWithRetry(timedOut, { request_id: "r4" }, [0, 0]), /too long/);
+  assert.equal(slow, 1);
+  let bad = 0;
+  const gateway = async () => { if (++bad === 1) throw new BridgeError(502, "The AI provider is unavailable right now."); return { status: "continue" }; };
+  assert.deepEqual(await stepWithRetry(gateway, { request_id: "r5" }, [0, 0]), { status: "continue" });
+  assert.equal(bad, 2);
+});
+
 
 test("Agent: a form that lives only in a child frame reports its required fields when ready", async () => {
   const driver = new FakeDriver({
@@ -1088,6 +1099,15 @@ test("an exhausted network retry pauses then preserves the request when resumed"
   assert.ok(seen.every(request => request === body));
   assert.equal(agent.controlRevision, 1, "the old plan is invalidated by the pause");
   assert.match(agent.log.join(" "), /AI provider is temporarily unavailable/);
+});
+
+test("a spent run limit stops with that reason instead of blaming the provider and retrying", async () => {
+  let calls = 0;
+  const agent = new Agent({ driver: {}, step: async () => { calls++; throw Object.assign(new Error("The form agent reached its run limit."), { status: 429 }); }, notify() {}, report() {} });
+  await assert.rejects(agent.planningStep({ request_id: "limit" }), /reached its limit for this application/);
+  assert.equal(agent.paused, false);
+  assert.ok(!/temporarily unavailable/.test(agent.log.join(" ")), agent.log.join(" "));
+  assert.ok(calls <= 4, `${calls} calls`);
 });
 
 test("expired sessions require Resume and restart from a fresh observation without pending permissions", async () => {

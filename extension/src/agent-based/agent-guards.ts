@@ -38,6 +38,8 @@ const controlHint = (el: any) => isChoiceOption(el) ? "It is one option of a que
   : "Pick the matching control from the snapshot.";
 
 /** The part of the guards' state that survives a restart: plain JSON. */
+/** The origin of a page URL, or the raw text when it is not a URL. */
+const originOf = (url: unknown): string => { try { return new URL(String(url)).origin; } catch { return String(url ?? ""); } };
 export const newGuardState = (): any => ({ skipped: [], labels: [], answers: {}, groupAnswers: {}, wrote: [], writeValues: {}, navigations: 0, waits: 0 });
 
 /**
@@ -75,6 +77,13 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
     const key = identity(obs, el);
     if (!state.wrote.includes(key)) state.wrote.push(key);
     (state.writeValues ??= {})[key] = choiceState(el) ?? el.value ?? "";
+  };
+
+  /** Text the agent's own failed type/select left behind (a search that matched no suggestion) is the agent's, not an answer: a later pick may replace it. */
+  const noteAttempt = (state: any, obs: any, ref: string) => {
+    const el = obs.elements.find((e: any) => e.ref === ref);
+    if (!el || el.user_edited || !String(el.value ?? "").trim()) return;
+    (state.writeValues ??= {})[identity(obs, el)] = choiceState(el) ?? el.value ?? "";
   };
 
   /** Required fields still empty, leaving out what the user took on, human checks and attachments when no file is available. */
@@ -120,7 +129,8 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
     const answered = el ? state.answers[identity(obs, el)] : undefined;
     if (["type", "select"].includes(action.type)) {
       if (action.type === "type" && !["textbox", "textarea"].includes(el.role)) return refuse(`The selected control is a ${el.role}, not a text field. ${controlHint(el)}`);
-      if (action.type === "select" && !["select", "combobox"].includes(el.role) && !el.popup) return refuse(`The selected control is a ${el.role}, not a dropdown. ${controlHint(el)}`);
+      // A text box may suggest matches as you type (a location or school box with no ARIA role): select types the text and picks a suggestion.
+      if (action.type === "select" && !["select", "combobox", "textbox"].includes(el.role) && !el.popup) return refuse(`The selected control is a ${el.role}, not a dropdown. ${controlHint(el)}`);
       if (typeof action.text !== "string" || !action.text.trim() || action.text.length > 2000) return refuse("The answer text is missing or too long.");
 
       if (action.type === "type" && Number.isInteger(el.text_limit) && action.text.length > el.text_limit) return refuse(`The control accepts at most ${el.text_limit} characters.`);
@@ -153,7 +163,11 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
     }
     if (action.type === "click") {
       const fields = obs.elements.filter((e: any) => ["textbox", "textarea", "select", "combobox"].includes(e.role) && !e.disabled && !["password", "hidden", "search"].includes(e.input_type));
-      const noForm = fields.length < 3 && !obs.elements.some((e: any) => e.role === "file" && !e.disabled) && state.wrote.length === 0;
+      // Writes count only on this site: a reopen restores the earlier session's writes on the
+      // employer's form, which must not make the job listing look like a form in progress.
+      const here = originOf(obs.url);
+      const wroteHere = state.wrote.some((key: string) => { try { return originOf(JSON.parse(key)[0]) === here; } catch { return true; } });
+      const noForm = fields.length < 3 && !obs.elements.some((e: any) => e.role === "file" && !e.disabled) && !wroteHere;
       const linkToForm = noForm && el.role === "link" && /^https?:/i.test(el.href ?? "");
       let sameOrigin = true; let scheme = true;
       try { if (el.href) { const target = new URL(el.href, obs.url); sameOrigin = target.origin === new URL(obs.url).origin; scheme = /^https?:$/.test(target.protocol); } } catch { scheme = false; }
@@ -205,5 +219,5 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
 
   /** Whether a field (or a pick-one question) still waits for an answer. */
   const open = (obs: any, el: any) => (grouped(el) ? !el.disabled && !el.submit_like && !chosenIn(obs, el) : empty(el));
-  return { vet, open, skip, recordAnswer, noteWrite, missingRequired, emptyOptional, identity, groupKey, isSkipped, formRoles: FORM_ROLES, botCheck: (el: any) => BOT_CHECK.test(`${el?.group ?? ""} ${el?.name ?? ""}`) };
+  return { vet, open, skip, recordAnswer, noteWrite, noteAttempt, missingRequired, emptyOptional, identity, groupKey, isSkipped, formRoles: FORM_ROLES, botCheck: (el: any) => BOT_CHECK.test(`${el?.group ?? ""} ${el?.name ?? ""}`) };
 }

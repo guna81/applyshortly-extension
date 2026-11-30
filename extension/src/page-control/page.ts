@@ -421,7 +421,10 @@
 
   function blockers(doc, checkLayout, isTop) {
     const found = [];
-    if (CAPTCHA.some((sel) => [...doc.querySelectorAll(sel)].some((el) => isVisible(el, checkLayout)))) found.push("captcha");
+    // A challenge counts only when it takes up space on screen: an invisible widget's container (Lever's .h-captcha holds only
+    // hidden, fixed-position frames until submit) has a layout box of zero height. Same rule as Playwright's isVisible (server precheck).
+    const shown = (el) => isVisible(el, checkLayout) && (!checkLayout || [...el.getClientRects()].some((r) => r.width > 0 && r.height > 0));
+    if (CAPTCHA.some((sel) => [...doc.querySelectorAll(sel)].some(shown))) found.push("captcha");
     const password = roots(doc).some((r) => [...r.querySelectorAll("input[type=password]")].some((el) => isVisible(el, checkLayout)));
     if (password || (isTop && LOGIN_URL.test(new URL(doc.location?.href ?? "about:blank").pathname))) found.push("login");
     return found;
