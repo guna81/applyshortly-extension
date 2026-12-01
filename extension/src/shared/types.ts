@@ -34,6 +34,7 @@ export interface ExtensionSettings {
   saveLearnedAnswers: boolean;
   autoApply?: boolean;
   autoShowLauncher?: boolean;
+  launcherHiddenSites?: string[];
   disableCreditFallback?: boolean;
   connectionType?: string;
   [key: string]: unknown;

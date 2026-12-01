@@ -115,7 +115,7 @@ async function render(s, { notFound = false } = {}) {
   $("autoApply").checked = saved.autoApply === true;
   $("aiDrafts").checked = saved.aiDrafts != null ? saved.aiDrafts === true : Boolean(s.aiDrafts);
   $("fillOptional").checked = saved.fillOptional !== false;
-  $("autoShowLauncher").checked = saved.autoShowLauncher === true;
+  $("autoShowLauncher").checked = saved.autoShowLauncher !== false;
   $("prefs").hidden = false;
   const currentEngine = normEngine(saved.extensionEngine ?? s.extensionEngine);
   syncEngineUI(currentEngine);
@@ -214,7 +214,7 @@ for (const b of $("engineSeg")?.querySelectorAll("button[data-engine]") ?? []) {
 chrome.storage.onChanged?.addListener((changes, area) => {
   if (area !== "local") return;
   if ("extensionEngine" in changes) syncEngineUI(changes.extensionEngine.newValue);
-  if ("autoShowLauncher" in changes) $("autoShowLauncher").checked = changes.autoShowLauncher.newValue === true;
+  if ("autoShowLauncher" in changes) $("autoShowLauncher").checked = changes.autoShowLauncher.newValue !== false;
   if ("autoApply" in changes) $("autoApply").checked = changes.autoApply.newValue === true;
   if ("aiDrafts" in changes) $("aiDrafts").checked = changes.aiDrafts.newValue === true;
   if ("fillOptional" in changes) $("fillOptional").checked = changes.fillOptional.newValue !== false;

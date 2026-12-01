@@ -19,7 +19,7 @@ const FORM = `
     </fieldset>
   </form>`;
 
-function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), app = { title: "Engineer", company_name: "Acme" }, context, hello, url = "https://jobs.example/apply" } = {}) {
+function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), app = { title: "Engineer", company_name: "Acme" }, context, hello, launcherProfile, url = "https://jobs.example/apply" } = {}) {
   const dom = new JSDOM(`<!doctype html><body>${form}</body>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
   const win = dom.window;
   win.CSS = { escape: (s) => String(s).replace(/["\\]/g, "\\$&") };
@@ -33,6 +33,7 @@ function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), ap
   let onMessage;
   const handlers = {
     hello: hello ?? (() => ({ mode: "idle" })),
+    launcherProfile: launcherProfile ?? (() => ({ full_name: "Ada Lovelace", email: "ada@example.com", phone: "+1 555 0100" })),
     start: () => ({ found: true, appId: 5 }),
     context: context ?? (() => ({ profile: { full_name: "Ada Lovelace" }, app, aiDrafts: false })),
     resume: () => null,
@@ -45,6 +46,8 @@ function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), ap
     openProfile: () => true,
     agentStart: () => ({ started: true, appId: 5 }),
     agentControl: () => true,
+    launcherHideSite: () => true,
+    launcherTurnOff: () => true,
   };
   const respond = async (msg) => {
     sent.push(plain(msg));
@@ -1778,7 +1781,7 @@ test("floating launcher stays hidden when autoShowLauncher is off, and appears o
       <button type="submit">Submit application</button>
     </form>`;
 
-  // Off by default: no floating launcher is mounted.
+  // Turned off: no floating launcher is mounted.
   const off = panelPage(() => null, {
     form: appForm,
     hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: false }),
@@ -1871,6 +1874,80 @@ test("floating launcher counts the right boxes: forms without <form>, form= link
   await tick(1000);
   assert.equal(contact.shadow(), undefined);
   contact.win.close();
+});
+
+test("floating launcher needs 2+ fields the rule engine can answer from the profile, and fills nothing", async () => {
+  const hello = () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true });
+  const appForm = `
+    <form>
+      <label for="name">Full name</label><input id="name" required>
+      <label for="email">Email</label><input id="email" type="email" required>
+      <label for="why">Why do you want to join?</label><textarea id="why"></textarea>
+      <button type="submit">Submit application</button>
+    </form>`;
+
+  // Only the name is in the profile: one fillable field is not enough.
+  const one = panelPage(() => null, { url: "https://acme.example/careers/1/apply", hello, form: appForm, launcherProfile: () => ({ full_name: "Ada Lovelace" }) });
+  await tick(1000);
+  assert.equal(one.shadow(), undefined);
+  assert.ok(one.sent.some((m) => m.type === "launcherProfile"), "asked for the profile");
+  one.win.close();
+
+  // No profile (setting off in the background, or a lookup error): no button.
+  const none = panelPage(() => null, { url: "https://acme.example/careers/1/apply", hello, form: appForm, launcherProfile: () => null });
+  await tick(1000);
+  assert.equal(none.shadow(), undefined);
+  none.win.close();
+
+  // Name and email are in the profile: the button shows, and the boxes stay empty.
+  const two = panelPage(() => null, { url: "https://acme.example/careers/1/apply", hello, form: appForm, launcherProfile: () => ({ full_name: "Ada Lovelace", email: "ada@example.com" }) });
+  await until(() => two.shadow()?.querySelector(".launcher-go"), "launcher with two fillable fields");
+  assert.equal(two.win.document.getElementById("name").value, "");
+  assert.equal(two.win.document.getElementById("email").value, "");
+  assert.equal(two.sent.filter((m) => m.type === "launcherProfile").length, 1);
+  assert.ok(!two.sent.some((m) => m.type === "context" || m.type === "start"), "no application tracked, nothing started");
+  two.win.close();
+});
+
+test("floating launcher shows for a resume upload alone, and its menu hides it on the site or everywhere", async () => {
+  const hello = () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true });
+  const resumeStep = `
+    <form>
+      <h1>Apply for Engineer</h1>
+      <label for="resume">Resume</label><input id="resume" type="file">
+      <label for="why">Why do you want to join?</label><textarea id="why"></textarea>
+      <button type="submit">Submit application</button>
+    </form>`;
+
+  // Without a resume in the profile there is nothing we can fill here.
+  const noResume = panelPage(() => null, { url: "https://acme.example/careers/1/apply", hello, form: resumeStep, launcherProfile: () => ({ full_name: "Ada Lovelace" }) });
+  await tick(1000);
+  assert.equal(noResume.shadow(), undefined);
+  noResume.win.close();
+
+  // With one, the resume upload alone is enough.
+  const profile = () => ({ full_name: "Ada Lovelace", resume_url: "https://files.example/ada.pdf" });
+  const site = panelPage(() => null, { url: "https://www.acme.example/careers/1/apply", hello, form: resumeStep, launcherProfile: profile });
+  const more = await until(() => site.shadow()?.querySelector(".launcher-more"), "launcher for a resume step");
+  more.click();
+  const hideSite = await until(() => site.shadow()?.querySelector(".launcher-hide-site"), "menu");
+  assert.match(hideSite.textContent, /Never show on acme\.example/);
+  hideSite.click();
+  await until(() => site.sent.some((m) => m.type === "launcherHideSite"), "hide-site message");
+  assert.equal(site.win.document.querySelector("jobhunt-autofill-panel"), null);
+  // Stays hidden on the next route of the same tab.
+  site.win.history.pushState({}, "", "/careers/2/apply");
+  site.win.dispatchEvent(new site.win.PopStateEvent("popstate"));
+  await tick(1000);
+  assert.equal(site.win.document.querySelector("jobhunt-autofill-panel"), null);
+  site.win.close();
+
+  const off = panelPage(() => null, { url: "https://acme.example/careers/1/apply", hello, form: resumeStep, launcherProfile: profile });
+  (await until(() => off.shadow()?.querySelector(".launcher-more"), "launcher")).click();
+  (await until(() => off.shadow()?.querySelector(".launcher-turn-off"), "menu")).click();
+  await until(() => off.sent.some((m) => m.type === "launcherTurnOff"), "turn-off message");
+  assert.equal(off.win.document.querySelector("jobhunt-autofill-panel"), null);
+  off.win.close();
 });
 
 test("floating launcher follows same-tab route changes: hides on a page without a form, returns after a dismissal elsewhere", async () => {

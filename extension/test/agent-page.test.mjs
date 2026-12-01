@@ -52,6 +52,20 @@ test("an attached resume with an empty replacement input is already answered", (
   assert.equal(files[0].value, "");
 });
 
+// Zoho Recruit (live, 2026-12-01): its upload widget keeps attachments in its own list and empties the input when
+// one of two copies is removed. The remaining file's name sits in a span next to its remove icon.
+test("an attachment listed beside its remove control answers an upload whose input was emptied", () => {
+  const { observe } = page(`<form>
+    <div><label>Resume <span>*</span></label>
+      <div class="upload"><input id="resume" type="file" required aria-label="Resume">
+        <div class="list"><span class="file">Alex_Resume.pdf<i role="button" aria-label="Remove attached file : Alex_Resume.pdf"></i></span></div>
+      </div>
+    </div>
+    <input aria-label="Current salary">
+  </form>`);
+  assert.equal(observe().elements.find((el) => el.role === "file").value, "Alex_Resume.pdf");
+});
+
 test("a resume filename elsewhere in the form does not answer an empty upload", () => {
   const { observe } = page(`<form><p>Previous_Resume.pdf</p>
     <div><label for="resume">Replace file</label><input id="resume" type="file"></div>

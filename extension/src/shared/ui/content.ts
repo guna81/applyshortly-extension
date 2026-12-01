@@ -881,6 +881,14 @@
       launcherShown = false;
       stopAutoDetect();
     },
+    /** The button's menu: never on this site, or off everywhere. Both stick in the extension's settings. */
+    hideLauncher(scope: "site" | "everywhere") {
+      autoShowLauncherOn = false;
+      launcherShown = false;
+      stopAutoDetect();
+      panel.hideLauncher();
+      void send({ type: scope === "site" ? "launcherHideSite" : "launcherTurnOff" }).catch(() => {});
+    },
   };
   const panel = globalThis.JobHuntPanelView.create(ctl);
 
@@ -943,10 +951,46 @@
     }
   }
 
-  function maybeShowLauncher() {
+  // The launcher shows only when the rule engine could fill at least this many fields from the
+  // profile, or could upload the profile's resume (the first step of many applications is only
+  // that). Nothing is filled here; this only counts.
+  const LAUNCHER_MIN_FILLABLE = 2;
+  let launcherProfile: Promise<any> | null = null;
+  let launcherChecking = false;
+
+  function fillableCount(profile: any) {
+    const R = (globalThis as any).JobHuntProfile;
+    const fields = F.collectFields(document);
+    const fileFields = fields.filter((f) => f.kind === "file");
+    let count = 0;
+    for (const f of fields) {
+      if (f.kind === "file") {
+        if (profile.resume_url && isResumeInput(f, fileFields)) return LAUNCHER_MIN_FILLABLE;
+      } else if (["text", "select", "radio", "dropdown"].includes(f.kind) && f.label && F.isEmpty(f)) {
+        try { if (R.profileAnswer(f.label, profile)) count++; } catch { /* unreadable label */ }
+      }
+      if (count >= LAUNCHER_MIN_FILLABLE) break;
+    }
+    return count;
+  }
+
+  async function maybeShowLauncher() {
     if (!chrome.runtime?.id) { stopAutoDetect(); return; }
-    if (!autoShowLauncherOn || !allowAutoDetect || state || agent || launcherShown || launcherDismissedUrl === location.href) return;
+    if (!autoShowLauncherOn || !allowAutoDetect || state || agent || launcherShown || launcherChecking || launcherDismissedUrl === location.href) return;
     if (!pageApplicationCheck()) return;
+    const href = location.href;
+    launcherChecking = true;
+    let profile: any = null;
+    try {
+      // One profile lookup per page load (again after the setting changes), not one per check.
+      launcherProfile ??= send({ type: "launcherProfile" }).catch(() => null);
+      profile = await launcherProfile;
+    } finally {
+      launcherChecking = false;
+    }
+    if (!profile || location.href !== href) return;
+    if (!autoShowLauncherOn || state || agent || launcherShown || launcherDismissedUrl === location.href) return;
+    if (fillableCount(profile) < LAUNCHER_MIN_FILLABLE) return;
     launcherShown = true;
     stopAutoDetect();
     void panel.showLauncher();
@@ -1084,6 +1128,7 @@
   function applySettingPatch(patch: { autoShowLauncher?: boolean; autoApply?: boolean }) {
     if ("autoShowLauncher" in patch) {
       autoShowLauncherOn = allowAutoDetect && patch.autoShowLauncher === true;
+      launcherProfile = null;
       if (!autoShowLauncherOn) {
         stopAutoDetect();
         launcherShown = false;
@@ -1103,7 +1148,7 @@
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== "local") return;
     const patch: { autoShowLauncher?: boolean; autoApply?: boolean } = {};
-    if ("autoShowLauncher" in changes) patch.autoShowLauncher = changes.autoShowLauncher.newValue === true;
+    if ("autoShowLauncher" in changes) patch.autoShowLauncher = changes.autoShowLauncher.newValue !== false;
     if ("autoApply" in changes) patch.autoApply = changes.autoApply.newValue === true;
     if (Object.keys(patch).length) applySettingPatch(patch);
   });

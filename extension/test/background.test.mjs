@@ -919,3 +919,29 @@ test('status reports profile readiness and openProfile opens /profile?from=exten
   assert.equal(opened.ok, true);
   assert.ok(h.calls.some((c) => typeof c.url === 'string' && c.url.endsWith('/profile?from=extension')));
 });
+
+test('floating button is on by default, and hides on sites the user hid it on', async () => {
+  const h = harness();
+  const site = { ...h.content, url: 'https://www.acme.example/careers/1', tab: { id: 21, url: 'https://www.acme.example/careers/1' } };
+  // Never set: on.
+  assert.equal((await h.send({ type: 'connectionSettings' })).data.autoShowLauncher, true);
+  assert.equal((await h.send({ type: 'hello', url: site.url }, site)).data.autoShowLauncher, true);
+  assert.equal((await h.send({ type: 'launcherProfile' }, site)).data?.full_name, 'Fixture');
+
+  // "Never show on acme.example" from the button's menu.
+  assert.equal((await h.send({ type: 'launcherHideSite' }, site)).data, true);
+  assert.equal(JSON.stringify(h.local.launcherHiddenSites), '["acme.example"]');
+  assert.equal((await h.send({ type: 'hello', url: 'https://acme.example/careers/2' }, { ...site, url: 'https://acme.example/careers/2' })).data.autoShowLauncher, false);
+  assert.equal((await h.send({ type: 'launcherProfile' }, site)).data, null);
+  assert.equal((await h.send({ type: 'hello', url: h.content.url }, h.content)).data.autoShowLauncher, true, 'other sites unaffected');
+
+  // Only the settings page can clear the list; a page can only add to it or turn the button off.
+  assert.equal((await h.send({ type: 'launcherShowEverywhere' }, site)).ok, false);
+  assert.equal(JSON.stringify(h.local.launcherHiddenSites), '["acme.example"]');
+  assert.equal((await h.send({ type: 'launcherShowEverywhere' })).data, true);
+  assert.equal(JSON.stringify(h.local.launcherHiddenSites), '[]');
+
+  assert.equal((await h.send({ type: 'launcherTurnOff' }, site)).data, true);
+  assert.equal(h.local.autoShowLauncher, false);
+  assert.equal((await h.send({ type: 'hello', url: site.url }, site)).data.autoShowLauncher, false);
+});

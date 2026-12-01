@@ -1646,3 +1646,24 @@ test("Agent clears previous tab log messages after switch_tab so referral-tab me
   assert.ok(!agent.log.includes("Filled Email address."));
   assert.ok(agent.log.includes("Filled Name."));
 });
+
+// Zoho Recruit (live, 2026-12-01): every step uploaded the resume into an autofill box that rewrote the form. Each upload
+// succeeded and the page came back the same, so the hand-off named the first open field instead of what kept repeating.
+test("a stall after actions that succeed but change nothing names the repeated action", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([{ ref: "1", role: "button", name: "Autofill" }, { ref: "2", role: "textbox", name: "Experience in Months" }], { document_id: "doc" }) });
+  let calls = 0;
+  const agent = new Agent({
+    tabId: 4, driver, files: async () => null,
+    notify: async (update) => { if (update.status === "waiting") agent.stop(); },
+    report: async () => {},
+    step: async (body) => {
+      calls += 1;
+      const ref = body.observation.elements.find((e) => e.name === "Autofill")?.ref;
+      return { guarded_commands: true, session_id: "s", status: "continue", actions: [{ type: "click", ref, label: "Upload resume", command_id: "c" + calls, observation_id: body.observation.observation_id }] };
+    },
+  });
+  await agent.run();
+  const handoff = agent.log.find((line) => /Upload resume/.test(line));
+  assert.ok(handoff, agent.log.join("\n"));
+  assert.doesNotMatch(handoff, /stuck on: Experience in Months/);
+});
