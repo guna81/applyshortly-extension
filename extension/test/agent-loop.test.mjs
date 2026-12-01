@@ -381,6 +381,33 @@ test("Agent checks required-field readiness after a reply without adding a chat 
   }
 });
 
+test("Agent: releases the debugger once filling is done and takes it again only if the user continues", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([]) });
+  let readyCount = 0;
+  // A ScriptedAgent that waits for the user at review like the real one.
+  class ReviewingAgent extends ScriptedAgent { waitForUser() { return Agent.prototype.waitForUser.call(this); } }
+  let agent;
+  agent = new ReviewingAgent({
+    tabId: 4, appId: 9, driver,
+    step: async () => ({ session_id: "s", status: "ready_for_review", actions: [], filled: [], unresolved: [] }),
+    files: async () => null,
+    notify: async (m) => {
+      if (m.status !== "ready") return;
+      readyCount += 1;
+      // While the user reviews, no debugger is attached (Chrome's debugging bar is gone).
+      setTimeout(() => {
+        assert.deepEqual(driver.calls.filter(([n]) => n === "attach" || n === "detach").at(-1), ["detach"]);
+        if (readyCount === 1) agent.message("Also fill the cover letter");
+        else agent.stop();
+      }, 5);
+    },
+    report: async () => {},
+  });
+  await agent.run();
+  const lifecycle = driver.calls.filter(([n]) => n === "attach" || n === "detach").map(([n]) => n);
+  assert.deepEqual(lifecycle, ["attach", "detach", "attach", "detach", "detach"]);
+});
+
 test("Agent: a question about a search-style picker carries its choices, not a draft prompt", async () => {
   // Greenhouse's dropdowns are textboxes the page marks popup; the card must still offer the choices.
   const driver = new FakeDriver({ top: () => frameObs([{ ref: "1", role: "textbox", popup: true, name: "When are you available to start?" }]) });
@@ -1618,4 +1645,25 @@ test("Agent clears previous tab log messages after switch_tab so referral-tab me
   await runPromise;
   assert.ok(!agent.log.includes("Filled Email address."));
   assert.ok(agent.log.includes("Filled Name."));
+});
+
+// Zoho Recruit (live, 2026-12-01): every step uploaded the resume into an autofill box that rewrote the form. Each upload
+// succeeded and the page came back the same, so the hand-off named the first open field instead of what kept repeating.
+test("a stall after actions that succeed but change nothing names the repeated action", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([{ ref: "1", role: "button", name: "Autofill" }, { ref: "2", role: "textbox", name: "Experience in Months" }], { document_id: "doc" }) });
+  let calls = 0;
+  const agent = new Agent({
+    tabId: 4, driver, files: async () => null,
+    notify: async (update) => { if (update.status === "waiting") agent.stop(); },
+    report: async () => {},
+    step: async (body) => {
+      calls += 1;
+      const ref = body.observation.elements.find((e) => e.name === "Autofill")?.ref;
+      return { guarded_commands: true, session_id: "s", status: "continue", actions: [{ type: "click", ref, label: "Upload resume", command_id: "c" + calls, observation_id: body.observation.observation_id }] };
+    },
+  });
+  await agent.run();
+  const handoff = agent.log.find((line) => /Upload resume/.test(line));
+  assert.ok(handoff, agent.log.join("\n"));
+  assert.doesNotMatch(handoff, /stuck on: Experience in Months/);
 });

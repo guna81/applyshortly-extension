@@ -123,7 +123,8 @@ async function load() {
   const s = await send("connectionSettings");
   $("extensionEngine").value = ["auto", "ai_led", "rules_led"].includes(s.extensionEngine) ? s.extensionEngine : "auto";
   $("agentVision").checked = s.agentVision !== false;
-  $("autoShowLauncher").checked = s.autoShowLauncher === true;
+  $("autoShowLauncher").checked = s.autoShowLauncher !== false;
+  showHiddenSites(s.launcherHiddenSites);
   $("autoApply").checked = s.autoApply === true;
   $("fillOptional").checked = s.fillOptional !== false;
   $("aiDrafts").checked = Boolean(s.aiDrafts);
@@ -245,8 +246,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     $("extensionEngine").value = v === "ai_led" || v === "rules_led" ? v : "auto";
   }
   if ("autoShowLauncher" in changes && $("autoShowLauncher")) {
-    $("autoShowLauncher").checked = changes.autoShowLauncher.newValue === true;
+    $("autoShowLauncher").checked = changes.autoShowLauncher.newValue !== false;
   }
+  if ("launcherHiddenSites" in changes && $("launcherHidden")) showHiddenSites(changes.launcherHiddenSites.newValue);
   if (!("token" in changes)) return;
   if (changes.token.newValue) $("pairingMsg").textContent = ""; // e.g. a stale "Logged out."
   void test();
@@ -302,6 +304,16 @@ $("agentVision").addEventListener("change", async (event) => {
 });
 $("autoShowLauncher").addEventListener("change", async (event) => {
   await chrome.storage.local.set({ autoShowLauncher: /** @type {HTMLInputElement} */ (event.target).checked });
+  $("prefMsg").textContent = "Saved";
+  setTimeout(() => ($("prefMsg").textContent = ""), 1500);
+});
+function showHiddenSites(sites: unknown) {
+  const list = Array.isArray(sites) ? sites : [];
+  $("launcherHidden").hidden = list.length === 0;
+  $("launcherHiddenText").textContent = list.length === 1 ? `Hidden on ${list[0]}.` : `Hidden on ${list.length} sites: ${list.slice(0, 5).join(", ")}${list.length > 5 ? ", …" : ""}.`;
+}
+$("launcherShowEverywhere").addEventListener("click", async () => {
+  await send("launcherShowEverywhere");
   $("prefMsg").textContent = "Saved";
   setTimeout(() => ($("prefMsg").textContent = ""), 1500);
 });

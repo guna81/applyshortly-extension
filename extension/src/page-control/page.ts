@@ -195,9 +195,13 @@
       const replacement = [...area.querySelectorAll('button, [role="button"], label, a')]
         .some((node) => isVisible(node, false) && /^(?:replace\s+file|remove\b|delete\b|clear\b)/i.test(clean(node.textContent || node.getAttribute('aria-label') || '')));
       if (!replacement) continue;
+      // A node's own text: the file name can sit beside a child icon or remove button (Zoho Recruit's attachment list).
+      const ownText = (node) => clean(node.children.length
+        ? [...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent).join(' ')
+        : node.textContent);
       const names = [...area.querySelectorAll('span, a, p, div')]
-        .filter((node) => !node.children.length && isVisible(node, false))
-        .map((node) => clean(node.textContent)).filter((name) => ATTACHED_FILE.test(name));
+        .filter((node) => isVisible(node, false))
+        .map(ownText).filter((name) => ATTACHED_FILE.test(name));
       if (new Set(names).size === 1) return names[0];
     }
     return '';

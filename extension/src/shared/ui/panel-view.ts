@@ -33,6 +33,7 @@
       toast: null,
       minimized: false,
       launcher: false,
+      launcherMenu: false,
       confirmSubmit: false,
       autoApply: false, // the two switches under the chat; kept in storage so the settings page and every tab agree
       aiDrafts: true,
@@ -223,6 +224,16 @@
       .launcher-close { border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 99px;
         font-size: 16px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
       .launcher-close:hover { background: var(--soft); color: var(--fg); }
+      .launcher-more { border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 99px;
+        font-size: 16px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
+      .launcher-more:hover, .launcher-more[aria-expanded="true"] { background: var(--soft); color: var(--fg); }
+      .launcher-menu { position: absolute; right: 0; bottom: calc(100% + 8px); display: flex; flex-direction: column; min-width: 220px;
+        padding: 4px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+        box-shadow: 0 10px 28px rgba(0,0,0,.20); }
+      .launcher-menu button { border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13px; text-align: left;
+        padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+      .launcher-menu button:hover { background: var(--soft); }
+      .launcher-menu small { color: var(--muted); font-size: 11.5px; padding: 4px 10px 6px; }
     `;
 
     function el(tag: string, attrs: Record<string, any> = {}, ...children: any[]) {
@@ -675,12 +686,32 @@
             onclick: () => { void ctl.launch?.(); },
           }, el("span", { class: "mark", "aria-hidden": "true" }), "Start applying"),
           el("button", {
+            class: "launcher-more",
+            type: "button",
+            title: "More options",
+            "aria-label": "More options for the ApplyShortly button",
+            "aria-haspopup": "menu",
+            "aria-expanded": view.launcherMenu ? "true" : "false",
+            onclick: () => { view.launcherMenu = !view.launcherMenu; render(); },
+          }, "⋯"),
+          el("button", {
             class: "launcher-close",
             type: "button",
-            title: "Dismiss",
+            title: "Dismiss on this page",
             "aria-label": "Dismiss ApplyShortly button",
-            onclick: () => { view.launcher = false; host?.remove(); ctl.dismissLauncher?.(); },
+            onclick: () => { view.launcher = false; view.launcherMenu = false; host?.remove(); ctl.dismissLauncher?.(); },
           }, "×"),
+          view.launcherMenu ? el("div", { class: "launcher-menu", role: "menu" },
+            el("button", {
+              class: "launcher-hide-site", type: "button", role: "menuitem",
+              onclick: () => { view.launcher = false; view.launcherMenu = false; host?.remove(); ctl.hideLauncher?.("site"); },
+            }, `Never show on ${location.hostname.replace(/^www\./, "")}`),
+            el("button", {
+              class: "launcher-turn-off", type: "button", role: "menuitem",
+              onclick: () => { view.launcher = false; view.launcherMenu = false; host?.remove(); ctl.hideLauncher?.("everywhere"); },
+            }, "Turn off the floating button"),
+            el("small", {}, "Turn it back on in the extension's settings."),
+          ) : null,
         ));
         mount(wrap);
         return;
@@ -829,6 +860,7 @@
         if (token !== launcherToken) return;
         if (view.busy || view.error || ctl.state?.ctx || ctl.submittedReported || ctl.agent) return;
         view.launcher = true;
+        view.launcherMenu = false;
         render();
       },
       hideLauncher() {

@@ -402,6 +402,10 @@ export function ruleAgent(
     const label = fieldLabel(el);
     if (/cover.?letter/i.test(label)) return job?.cover_letter ? "cover_letter" : null;
     const resume = /resume|résumé|\bcv\b|curriculum/i.test(label);
+    // An optional resume box beside a required one is an autofill/parse helper: uploading there can make the
+    // page rewrite the form from the parsed file (Zoho Recruit). The resume belongs in the required field.
+    if (resume && el.required === false && obs.elements.some((e: any) => e !== el && e.role === "file" && !e.disabled
+      && e.required === true && /resume|résumé|\bcv\b|curriculum/i.test(fieldLabel(e)))) return null;
     const sole = obs.elements.filter((e: any) => e.role === "file" && !e.disabled).length === 1
       && !/cover|letter|photo|picture|portfolio|certificate|id\b|passport|transcript/i.test(label);
     return profile?.resume_url && (resume || sole) ? "resume" : null;
@@ -617,6 +621,9 @@ export function ruleAgent(
 
       const id = identityOf(obs, el);
       if ((st.attempted.get(id) ?? 0) >= maxAttempts) continue;
+      // A file is uploaded once: some pages empty the input after taking the file (a parser), and uploading
+      // again would loop, each time making the page redo whatever the upload triggers.
+      if (el.role === "file" && st.wrote.includes(id)) continue;
 
       let raw: any = null;
       let fillMeta: any = null;

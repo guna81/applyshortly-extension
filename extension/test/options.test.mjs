@@ -342,17 +342,26 @@ test('extensionEngine select stays in sync with chrome.storage.onChanged updates
   }
 });
 
-test('autoShowLauncher defaults to off and persists changes in storage', async () => {
+test('autoShowLauncher defaults to on, persists changes, and lists sites it is hidden on', async () => {
   const h = await setup({ signedIn: true });
   try {
     const toggle = h.document.querySelector('#autoShowLauncher');
-    assert.equal(toggle.checked, false);
-    toggle.checked = true;
+    assert.equal(toggle.checked, true);
+    toggle.checked = false;
     toggle.dispatchEvent(new h.window.Event('change'));
     await h.flush();
-    assert.equal(h.stored.autoShowLauncher, true);
-    h.storageChanged({ autoShowLauncher: { newValue: false } });
-    assert.equal(toggle.checked, false);
+    assert.equal(h.stored.autoShowLauncher, false);
+    h.storageChanged({ autoShowLauncher: { newValue: true } });
+    assert.equal(toggle.checked, true);
+
+    const hidden = h.document.querySelector('#launcherHidden');
+    assert.equal(hidden.hidden, true);
+    h.storageChanged({ launcherHiddenSites: { newValue: ['acme.example'] } });
+    assert.equal(hidden.hidden, false);
+    assert.match(hidden.textContent, /Hidden on acme\.example/);
+    h.document.querySelector('#launcherShowEverywhere').click();
+    await h.flush();
+    assert.ok(h.calls.some((item) => item.type === 'launcherShowEverywhere'));
   } finally {
     h.close();
   }

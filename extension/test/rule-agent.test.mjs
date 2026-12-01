@@ -358,3 +358,39 @@ test("ruleAgent skips newsletter/job-alert email inputs alongside real applicati
   assert.equal(r2.status, "handoff");
   assert.equal(r2.message, "Filled First Name.");
 });
+
+// Zoho Recruit (live, 2026-12-01): an optional "Autofill Application" resume box above the form parses the upload,
+// rewrites the form and empties its own file input. The rule pass uploaded there every step and never got further.
+test("ruleAgent uploads a file field once even when the page empties it again", async () => {
+  const step = ruleAgent(PROFILE, null);
+  const fields = [
+    { ref: "0.1", role: "file", name: "Resume", required: true, value: "", identity: "INPUT:0" },
+    { ref: "0.2", role: "textbox", name: "Email", required: true, value: "" },
+  ];
+  const first = await step(obs(fields));
+  assert.equal(first.actions[0].type, "upload");
+  // The upload succeeded, but the page cleared the input again.
+  const second = await step({ ...obs(fields), results: [{ index: 0, ok: true, result: { committed: "resume.pdf" } }] });
+  assert.equal(second.status, "continue");
+  assert.deepEqual(second.actions.map((a) => [a.type, a.ref]), [["type", "0.2"]]);
+});
+
+test("ruleAgent uploads the resume to the required resume field, not an optional autofill uploader", async () => {
+  const step = ruleAgent(PROFILE, null);
+  const fields = [
+    { ref: "0.1", role: "file", name: "Rec easyresume file", required: false, value: "" },
+    { ref: "0.2", role: "textbox", name: "Email", required: true, value: "" },
+    { ref: "0.3", role: "file", name: "Resume", required: true, value: "" },
+  ];
+  const uploads = [];
+  for (let i = 0; i < 3; i++) {
+    const res = await step(obs(fields));
+    if (res.status !== "continue") break;
+    for (const a of res.actions) {
+      if (a.type === "upload") uploads.push(a.ref);
+      fields.find((f) => f.ref === a.ref).value = a.type === "upload" ? "resume.pdf" : a.text;
+    }
+  }
+  assert.deepEqual(uploads, ["0.3"]);
+  assert.equal(fields[0].value, "");
+});

@@ -46,11 +46,13 @@ export class ProgressGuard {
   failures: string[] = [];
   failureDetails: any[] = [];
   failedLastTurn: boolean = false;
+  /** Labels of the actions that succeeded in the latest step: when the page still comes back the same, these are what kept repeating. */
+  repeated: string[] = [];
   reading: boolean = false;
   localRule: boolean = false;
 
   constructor() { this.reset(); }
-  reset() { this.states = []; this.calls = 0; this.localCalls = 0; this.failures = []; this.failureDetails = []; this.failedLastTurn = false; this.reading = false; this.localRule = false; }
+  reset() { this.states = []; this.calls = 0; this.localCalls = 0; this.failures = []; this.failureDetails = []; this.failedLastTurn = false; this.repeated = []; this.reading = false; this.localRule = false; }
   /** The step just taken only looked (a screenshot, review, options): the same page after it is no stall. */
   noteReading(reading) { this.reading = Boolean(reading); }
   /** The step just taken was a local 0-LLM rule step: keep stall checks, but do not burn the LLM call budget. */
@@ -63,6 +65,7 @@ export class ProgressGuard {
     this.failures = labels.slice(0, 3);
     this.failureDetails = details.slice(0, 3);
   }
+  noteDone(labels) { this.repeated = labels.slice(0, 3); }
   check(observation) {
     if (this.reading) { this.reading = false; this.calls += 1; return this.calls >= CALL_LIMIT ? `The agent reached its ${CALL_LIMIT}-call safety limit.` : null; }
     const state = JSON.stringify({
@@ -972,8 +975,11 @@ export class Agent {
             const more = all.length > 1 ? ` (and ${all.length - 1} more)` : "";
             const why = this.progressGuard.failureDetails?.[0];
             const tried = why?.error ? ` ${why.tried ? `Tried "${why.tried}": ` : "Last error: "}${why.error.replace(/[.\s]+$/, "")}.` : "";
+            const repeated = this.progressGuard.repeated;
             const text = stuck.length
               ? `I couldn't fill: ${stuck.slice(0, 1).join("")}${stuck.length > 1 ? ` (and ${stuck.length - 1} more)` : ""}.${tried} Fill ${stuck.length > 1 ? "them" : "it"} yourself, or type the answer for me, then continue.`
+              : repeated.length
+                ? `I kept repeating: ${repeated[0]}${repeated.length > 1 ? ` (and ${repeated.length - 1} more)` : ""}, and the page came back the same each time, so I stopped. Fill what's left yourself, or type the answer for me, then continue.`
               : open.length
                 ? `I'm stuck on: ${open[0]}${more}. Fill it on the page yourself, or type the answer for me, then continue.`
                 : "I'm not getting any further on this page. Fill what's left yourself, or type the answer for me, then continue.";
@@ -1136,6 +1142,7 @@ export class Agent {
             label: String(res.actions?.[r.index]?.label || res.actions?.[r.index]?.type || "a field").replace(/^(?:Filled|Filling|Chose|Typed|Selected)\s+/i, ""),
             tried: typeof res.actions?.[r.index]?.text === "string" ? res.actions[r.index].text.slice(0, 60) : "", error: String(r.detail ?? "").slice(0, 200) }));
           this.progressGuard.noteFailures(failed.map((f) => f.label), failed);
+          this.progressGuard.noteDone(looks ? [] : results.filter((r) => r.ok).map((r) => String(res.actions?.[r.index]?.label || res.actions?.[r.index]?.type || "").trim()).filter(Boolean));
         }
         if (res.status === "ready_for_review") {
           this.status = "ready";
@@ -1144,8 +1151,13 @@ export class Agent {
           this.emit({ captchaPending, readiness: readinessOf(observation, refs) });
           await this.report("filled", res, this.url);
 
+          // Filling is done: release the debugger so Chrome's "started debugging this browser" bar goes away
+          // while the user reviews. Submitting is the user's (or the panel's Auto apply), not the debugger's.
+          await this.driver.detach();
           const input = await this.waitForUser();
           if (input.kind === "stop") break;
+          // The user asked for more: take the tab again before reading it.
+          await this.driver.attach();
           this.status = "running";
           wantScreenshot = true;
           continue;

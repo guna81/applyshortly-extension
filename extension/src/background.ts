@@ -25,7 +25,7 @@ try {
     }
     if ("autoShowLauncher" in changes || "autoApply" in changes) {
       const patch: Record<string, boolean> = {};
-      if ("autoShowLauncher" in changes) patch.autoShowLauncher = changes.autoShowLauncher.newValue === true;
+      if ("autoShowLauncher" in changes) patch.autoShowLauncher = changes.autoShowLauncher.newValue !== false;
       if ("autoApply" in changes) patch.autoApply = changes.autoApply.newValue === true;
       chrome.tabs?.query?.({ url: ["http://*/*", "https://*/*"] }, (tabs) => {
         for (const tab of tabs ?? []) {
@@ -37,8 +37,12 @@ try {
 } catch { /* no storage events: the value at the start of the run stands */ }
 
 const normalizeEngine = (value: unknown): ExtensionEngine => (value === "rules_led" || value === "ai_led" || value === "auto" ? value : "auto");
-const DEFAULT_SETTINGS: ExtensionSettings = { baseUrl: "http://localhost:3000", token: "", aiDrafts: true, autoApply: false, autoShowLauncher: false, autopilotWindows: true, extensionEngine: "auto", agentVision: true, fillOptional: true, saveLearnedAnswers: false };
+const DEFAULT_SETTINGS: ExtensionSettings = { baseUrl: "http://localhost:3000", token: "", aiDrafts: true, autoApply: false, autoShowLauncher: true, autopilotWindows: true, extensionEngine: "auto", agentVision: true, fillOptional: true, saveLearnedAnswers: false };
 const PROFILE_TTL_MS = 60_000;
+// The floating "Start applying" button is on unless the user turned it off, and never on a site they hid it on.
+const launcherSite = (url: string) => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } };
+const hiddenSites = (s: ExtensionSettings): string[] => (Array.isArray(s.launcherHiddenSites) ? s.launcherHiddenSites.filter((x) => typeof x === "string") : []);
+const launcherOn = (s: ExtensionSettings, url: string) => s.autoShowLauncher !== false && !hiddenSites(s).includes(launcherSite(url));
 const CONTENT_SCRIPTS = ["src/page-control/phone.js", "src/rule-based/profile-answer.js", "src/rule-based/answers.js", "src/page-control/dom.js", "src/shared/ui/panel-model.js", "src/shared/ui/panel-view.js", "src/shared/ui/content.js"];
 // Injected by the agent into every frame's isolated world, in this order.
 const AGENT_PAGE_SCRIPTS = ["src/page-control/phone.js", "src/page-control/dom.js", "src/page-control/page.js"];
@@ -67,7 +71,7 @@ async function platformOrigin() {
 
 async function settings(): Promise<ExtensionSettings> {
   await storageReady;
-  const stored = await chrome.storage.local.get(["baseUrl", "token", "aiDrafts", "autopilotWindows", "connectionType", "extensionEngine", "agentVision", "fillOptional", "saveLearnedAnswers", "autoApply", "autoShowLauncher", "disableCreditFallback"]);
+  const stored = await chrome.storage.local.get(["baseUrl", "token", "aiDrafts", "autopilotWindows", "connectionType", "extensionEngine", "agentVision", "fillOptional", "saveLearnedAnswers", "autoApply", "autoShowLauncher", "launcherHiddenSites", "disableCreditFallback"]);
   const baseUrl = await platformOrigin();
   // Credentials for another deployment must never be sent to the packaged origin.
   if (stored.baseUrl && stored.baseUrl !== baseUrl) {
@@ -183,7 +187,7 @@ async function hello(tabId, url, reloaded = false) {
       origin !== s.baseUrl &&
       !APPLYSHORTLY_HOST.test(hostname) &&
       !NON_APPLICATION_HOST.test(hostname);
-    return { appId: null, mode: "idle", allowAutoDetect, autoShowLauncher: allowAutoDetect && s.autoShowLauncher === true };
+    return { appId: null, mode: "idle", allowAutoDetect, autoShowLauncher: allowAutoDetect && launcherOn(s, url) };
   };
   const agent = agents.get(tabId);
   if (agent && !agent.stopped) {
@@ -858,7 +862,7 @@ const handlers = {
   openWebsite: (msg) => openWebsite(msg.path),
   connectionSettings: async () => {
     const s = await settings();
-    return { baseUrl: s.baseUrl, configured: Boolean(s.token), extensionEngine: s.extensionEngine, agentVision: s.agentVision !== false, fillOptional: s.fillOptional !== false, aiDrafts: s.aiDrafts, autoApply: s.autoApply === true, autoShowLauncher: s.autoShowLauncher === true, saveLearnedAnswers: s.saveLearnedAnswers === true, autopilotWindows: s.autopilotWindows !== false, connectionType: s.connectionType ?? "manual" };
+    return { baseUrl: s.baseUrl, configured: Boolean(s.token), extensionEngine: s.extensionEngine, agentVision: s.agentVision !== false, fillOptional: s.fillOptional !== false, aiDrafts: s.aiDrafts, autoApply: s.autoApply === true, autoShowLauncher: s.autoShowLauncher !== false, launcherHiddenSites: hiddenSites(s), saveLearnedAnswers: s.saveLearnedAnswers === true, autopilotWindows: s.autopilotWindows !== false, connectionType: s.connectionType ?? "manual" };
   },
   saveManualConnection: async (msg) => {
     const baseUrl = await platformOrigin();
@@ -893,6 +897,32 @@ const handlers = {
     msg.autoSubmit === true,
   ),
   context: (msg, sender) => context(msg.appId ?? null, sender.tab?.id, sender.url, msg.page),
+  // The floating launcher's check: can the rule engine answer enough of this form from the profile?
+  // Read-only (no application is tracked), and only while the user has the launcher turned on.
+  launcherProfile: async (_msg: any, sender: any) => {
+    if (!fromPage(sender)) return null;
+    const s = await settings();
+    if (!s.token || !launcherOn(s, sender.url)) return null;
+    return profile().catch(() => null);
+  },
+  // The floating button's menu: never show it on this site, or turn it off everywhere.
+  launcherHideSite: async (_msg: any, sender: any) => {
+    if (!fromPage(sender)) return false;
+    const site = launcherSite(sender.url);
+    const sites = hiddenSites(await settings());
+    if (site && !sites.includes(site)) await chrome.storage.local.set({ launcherHiddenSites: [...sites, site].slice(-500) });
+    return true;
+  },
+  launcherTurnOff: async (_msg: any, sender: any) => {
+    if (!fromPage(sender)) return false;
+    await chrome.storage.local.set({ autoShowLauncher: false });
+    return true;
+  },
+  launcherShowEverywhere: async (_msg: any, sender: any) => {
+    if (fromPage(sender)) return false; // only from the settings page
+    await chrome.storage.local.set({ launcherHiddenSites: [] });
+    return true;
+  },
   suggest: async (msg) => {
     const b = await bridge();
     if (msg.allowGenerate) throw new Error("AI drafting is available only in the agent engine.");
@@ -957,7 +987,7 @@ const clip = (value: any, max: number) => (typeof value === "string" ? value.tri
 /** The page's job for drafting on an untracked page, trimmed to the API's limits; none without a title. */
 
 
-const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "report", "openOptions", "openProfile", "panelPreference", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied"]);
+const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "report", "openOptions", "openProfile", "panelPreference", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "launcherProfile", "launcherHideSite", "launcherTurnOff"]);
 
 async function dispatch(msg: any, sender: any) {
   await storageReady;
