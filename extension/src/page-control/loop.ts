@@ -1144,8 +1144,13 @@ export class Agent {
           this.emit({ captchaPending, readiness: readinessOf(observation, refs) });
           await this.report("filled", res, this.url);
 
+          // Filling is done: release the debugger so Chrome's "started debugging this browser" bar goes away
+          // while the user reviews. Submitting is the user's (or the panel's Auto apply), not the debugger's.
+          await this.driver.detach();
           const input = await this.waitForUser();
           if (input.kind === "stop") break;
+          // The user asked for more: take the tab again before reading it.
+          await this.driver.attach();
           this.status = "running";
           wantScreenshot = true;
           continue;

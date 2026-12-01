@@ -1873,6 +1873,48 @@ test("floating launcher counts the right boxes: forms without <form>, form= link
   contact.win.close();
 });
 
+test("floating launcher follows same-tab route changes: hides on a page without a form, returns after a dismissal elsewhere", async () => {
+  const appForm = `
+    <form>
+      <label for="name">Full name</label><input id="name" required>
+      <label for="email">Email</label><input id="email" type="email" required>
+      <label for="resume">Resume</label><input id="resume" type="file">
+      <button type="submit">Submit application</button>
+    </form>`;
+  const page = panelPage(() => null, {
+    url: "https://acme.example/careers/1/apply",
+    form: appForm,
+    hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
+  });
+  const doc = page.win.document;
+  const closeBtn = await until(() => page.shadow()?.querySelector(".launcher-close"), "launcher on the first job");
+
+  // Dismissed here, then the site routes to another job without reloading: the button comes back.
+  closeBtn.click();
+  await tick(10);
+  assert.equal(page.shadow(), undefined);
+  page.win.history.pushState({}, "", "/careers/2/apply");
+  doc.body.innerHTML = appForm;
+  page.win.dispatchEvent(new page.win.PopStateEvent("popstate"));
+  await until(() => page.shadow()?.querySelector(".launcher-go"), "launcher on the second job");
+
+  // Routed to a listing with no form: the old button goes away. (A plain pushState fires no event
+  // here, so a click on the page is what notices the new address.)
+  page.win.history.pushState({}, "", "/careers");
+  doc.body.innerHTML = `<h1>Open roles</h1><a href="/careers/3">Engineer</a>`;
+  doc.body.querySelector("h1").click();
+  await tick(20);
+  assert.equal(doc.querySelector("jobhunt-autofill-panel"), null);
+
+  // Back on the dismissed address: it stays dismissed.
+  page.win.history.pushState({}, "", "/careers/1/apply");
+  doc.body.innerHTML = appForm;
+  page.win.dispatchEvent(new page.win.PopStateEvent("popstate"));
+  await tick(1000);
+  assert.equal(doc.querySelector("jobhunt-autofill-panel"), null);
+  page.win.close();
+});
+
 test("stale panel host from a previous extension load is removed instead of fighting for the top layer", async () => {
   const page = panelPage(() => null, {
     form: `

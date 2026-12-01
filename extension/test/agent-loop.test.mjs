@@ -381,6 +381,33 @@ test("Agent checks required-field readiness after a reply without adding a chat 
   }
 });
 
+test("Agent: releases the debugger once filling is done and takes it again only if the user continues", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([]) });
+  let readyCount = 0;
+  // A ScriptedAgent that waits for the user at review like the real one.
+  class ReviewingAgent extends ScriptedAgent { waitForUser() { return Agent.prototype.waitForUser.call(this); } }
+  let agent;
+  agent = new ReviewingAgent({
+    tabId: 4, appId: 9, driver,
+    step: async () => ({ session_id: "s", status: "ready_for_review", actions: [], filled: [], unresolved: [] }),
+    files: async () => null,
+    notify: async (m) => {
+      if (m.status !== "ready") return;
+      readyCount += 1;
+      // While the user reviews, no debugger is attached (Chrome's debugging bar is gone).
+      setTimeout(() => {
+        assert.deepEqual(driver.calls.filter(([n]) => n === "attach" || n === "detach").at(-1), ["detach"]);
+        if (readyCount === 1) agent.message("Also fill the cover letter");
+        else agent.stop();
+      }, 5);
+    },
+    report: async () => {},
+  });
+  await agent.run();
+  const lifecycle = driver.calls.filter(([n]) => n === "attach" || n === "detach").map(([n]) => n);
+  assert.deepEqual(lifecycle, ["attach", "detach", "attach", "detach", "detach"]);
+});
+
 test("Agent: a question about a search-style picker carries its choices, not a draft prompt", async () => {
   // Greenhouse's dropdowns are textboxes the page marks popup; the card must still offer the choices.
   const driver = new FakeDriver({ top: () => frameObs([{ ref: "1", role: "textbox", popup: true, name: "When are you available to start?" }]) });

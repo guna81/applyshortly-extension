@@ -892,6 +892,13 @@
   let launcherDismissedUrl = "";
   let detectObserver: MutationObserver | null = null;
   let detectTimer: any = null;
+  // Watching the page costs a field scan per burst of changes, so it runs only for a while after a
+  // page (or a same-tab route) loads, and for a short while after each click, which is when an
+  // "Apply" button reveals a form without changing the address.
+  const DETECT_WINDOW_MS = 45_000;
+  const CLICK_DETECT_WINDOW_MS = 15_000;
+  let detectUntil = 0;
+  let launcherHref = location.href;
 
   function stopAutoDetect() {
     if (detectObserver) { detectObserver.disconnect(); detectObserver = null; }
@@ -945,16 +952,19 @@
     void panel.showLauncher();
   }
 
-  function startAutoDetect() {
+  function startAutoDetect(windowMs = DETECT_WINDOW_MS) {
     if (!chrome.runtime?.id) { stopAutoDetect(); return; }
     if (!autoShowLauncherOn || !allowAutoDetect || state || agent || launcherShown || launcherDismissedUrl === location.href) return;
+    detectUntil = Math.max(detectUntil, Date.now() + windowMs);
     maybeShowLauncher();
     if (launcherShown) return;
     if (!detectObserver) {
       detectObserver = new MutationObserver(() => {
         if (detectTimer) return;
+        if (Date.now() > detectUntil) { stopAutoDetect(); return; }
         detectTimer = setTimeout(() => {
           detectTimer = null;
+          checkLauncherUrl();
           maybeShowLauncher();
         }, 400);
       });
@@ -967,6 +977,36 @@
       }, 800);
     }
   }
+
+  /**
+   * Sites that change pages without reloading (LinkedIn, Workday, most careers sites) keep this
+   * script alive across routes. On a new address, drop a launcher left over from the last route and
+   * look again; a dismissal still holds for the address it was made on.
+   */
+  function checkLauncherUrl() {
+    if (location.href === launcherHref) return;
+    launcherHref = location.href;
+    if (!autoShowLauncherOn || !allowAutoDetect || state || agent) return;
+    if (launcherShown) {
+      launcherShown = false;
+      panel.hideLauncher();
+    }
+    detectUntil = 0;
+    startAutoDetect();
+  }
+  // The Navigation API sees the page's own pushState/replaceState; the other two cover older routes.
+  try { (globalThis as any).navigation?.addEventListener?.("currententrychange", checkLauncherUrl); } catch { /* not available */ }
+  addEventListener("popstate", checkLauncherUrl);
+  addEventListener("hashchange", checkLauncherUrl);
+  document.addEventListener(
+    "click",
+    () => {
+      checkLauncherUrl();
+      // A click can reveal a form in place (an "Apply" button opening a modal): look again briefly.
+      if (!detectObserver) startAutoDetect(CLICK_DETECT_WINDOW_MS);
+    },
+    { capture: true, passive: true },
+  );
 
   async function launchFromButton() {
     launcherDismissedUrl = location.href;

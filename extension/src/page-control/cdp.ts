@@ -215,6 +215,11 @@ export class TabDriver {
   }
 
   async attach(): Promise<void> {
+    if (this.attached) return;
+    // A fresh attach (also after a release while the user reviews) starts with no stale frame sessions or worlds.
+    this.sessions.clear();
+    this.worlds.clear();
+    this.axRefs.clear();
     await this.api.debugger.attach({ tabId: this.tabId }, PROTOCOL);
     this.attached = true;
     this.api.tabs?.onCreated?.addListener(this.handleCreated);
