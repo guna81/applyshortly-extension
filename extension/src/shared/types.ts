@@ -120,8 +120,7 @@ export interface Command {
     | "upload"
     | "fill_form"
     | "options"
-    | "review"
-    | "run_js";
+    | "review";
   ref?: string;
   value?: string | number | boolean;
   key?: string;

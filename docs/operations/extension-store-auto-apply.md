@@ -247,7 +247,7 @@ one extension planner and currently exclude images. Older installed builds and t
 browser may still use screenshots. See the current extension privacy policy for replacement
 processing details. Updating this file does not publish store text or a hosted privacy policy.
 
-## v0.4.3 listing
+## v0.4.4 listing
 
 **Title** — ApplyShortly Form Assistant
 
@@ -299,3 +299,13 @@ site, and submitting sends your application and attachments to that site.
 Privacy policy — https://www.applyshortly.com/privacy
 Source — https://github.com/guna81/applyshortly-extension
 Support — admin@applyshortly.com
+
+### Reviewer notes for 0.4.4
+
+The Agent and Auto engines attach Chrome's debugger while working on the active
+application form, for input events and page inspection only. Every script the
+debugger runs is packaged in the extension: the model chooses among fixed tools
+(type, select, check, click, upload, scroll and similar) and never supplies code.
+The `run_js` tool was removed in 0.4.4, so the remote-code declaration stays No.
+Chrome shows its debugging indicator while attached. Confirm the dashboard's
+remote-code answer (No) and debugger justification match before submission.

@@ -94,11 +94,6 @@ const cleanText = (text: unknown): string =>
     .trim()
     .slice(0, 200);
 
-// Installed before any page script of the agent runs: the form agent never submits.
-const SUBMIT_GUARD = `(() => { if (window.__asSubmitGuard) return; window.__asSubmitGuard = true;
-  addEventListener("submit", (e) => { e.preventDefault(); e.stopImmediatePropagation(); }, true);
-  HTMLFormElement.prototype.submit = function () {}; HTMLFormElement.prototype.requestSubmit = function () {}; })()`;
-
 export interface FrameInfo {
   frameId: string;
   sessionId?: string;
@@ -331,32 +326,6 @@ export class TabDriver {
     });
     const command = Promise.resolve(this.api.debugger.sendCommand(target, method, params));
     return Promise.race([command, blocked]).finally(() => this.dialogWaiters.delete(reject));
-  }
-
-  async evaluate(code: string): Promise<{ value?: string; error?: string }> {
-    await this.send("Runtime.evaluate", { expression: SUBMIT_GUARD, returnByValue: true }).catch(() => {});
-    const res = await this.send("Runtime.evaluate", {
-      expression: String(code),
-      returnByValue: true,
-      awaitPromise: true,
-      userGesture: true,
-      timeout: 8000,
-    });
-    if (res?.exceptionDetails)
-      return {
-        error: String(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? "The script failed.").slice(
-          0,
-          1000,
-        ),
-      };
-    const value = res?.result?.value;
-    const text =
-      value === undefined
-        ? String(res?.result?.description ?? res?.result?.type ?? "undefined")
-        : typeof value === "string"
-          ? value
-          : JSON.stringify(value);
-    return { value: text.slice(0, 4000) };
   }
 
   dialogClosed(): Promise<void> {

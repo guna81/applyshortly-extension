@@ -218,13 +218,12 @@ test("a skip holds after the page gives the field a new ref", () => {
   assert.equal(before.elements.length, 1);
 });
 
-test("keys: only safe keys; run_js needs code; wait is capped", () => {
+test("keys: only safe keys; run_js is unknown; wait is capped", () => {
   const ctx = setup();
   const obs = page([el("e1", "combobox", "City")]);
   assert.equal(vet(ctx, obs, { type: "press", ref: "e1", key: "ArrowDown" }).ok, true);
   assert.match(vet(ctx, obs, { type: "press", ref: "e1", key: "F12" }).error, /key is not allowed/i);
-  assert.match(vet(ctx, obs, { type: "run_js", code: "  " }).error, /code/i);
-  assert.equal(vet(ctx, obs, { type: "run_js", code: "document.title" }).ok, true);
+  assert.match(vet(ctx, obs, { type: "run_js", code: "document.title" }).error, /Unknown action/);
   for (let i = 0; i < 6; i++) assert.equal(vet(ctx, obs, { type: "wait", ms: 500 }).ok, true);
   assert.equal(vet(ctx, obs, { type: "wait", ms: 500 }).ask?.kind, "blocker");
 });

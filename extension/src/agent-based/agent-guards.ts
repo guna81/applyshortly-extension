@@ -107,18 +107,12 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
   const vet = (input: any, obs: any, state: any): any => {
     const action = { ...input };
     const refuse = (error: string) => ({ error });
-    const KNOWN = ["type", "select", "check", "upload", "click", "scroll", "options", "review", "switch_tab", "wait", "wait_for", "press", "hover", "drag", "run_js"];
+    const KNOWN = ["type", "select", "check", "upload", "click", "scroll", "options", "review", "switch_tab", "wait", "wait_for", "press", "hover", "drag"];
     if (!KNOWN.includes(action.type)) return refuse(`Unknown action "${String(action.type).slice(0, 40)}".`);
     if (action.type === "wait" || action.type === "wait_for") {
       if (state.waits >= MAX_WAITS) { state.waits = 0; return { ask: { kind: "blocker", text: "The page still hasn't finished loading. Check it, then tap Continue." } }; }
       state.waits += 1;
     } else state.waits = 0;
-    if (action.type === "run_js") {
-      const code = String(action.code ?? "");
-      if (!code.trim()) return refuse("run_js needs the code to run.");
-      if (code.length > 4000) return refuse("run_js code is limited to 4000 characters.");
-      return { ok: true, action: { type: "run_js", code, label: "Running a page script" } };
-    }
     if (action.type === "switch_tab" && !obs.tabs?.some((tab: any) => tab.id === action.tab_id)) return refuse("That tab was not opened by this application.");
     const el = obs.elements.find((e: any) => e.ref === action.ref);
     if (el && ["check", "click", "type", "select"].includes(action.type) && BOT_CHECK.test(`${el.group ?? ""} ${el.name ?? ""}`)) return refuse("That is a human check. The user completes it; leave it alone and continue with the rest of the form.");

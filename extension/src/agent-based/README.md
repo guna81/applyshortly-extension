@@ -40,8 +40,8 @@ shrink to 400 characters. User answers (up to 1000 characters each) and deduplic
 user instructions accompany current snapshots; filled labels are no longer
 repeated there. Switches and safety limits remain unchanged. The shorter system
 prompt keeps the two-pass order, drafting, consent/legal confirmation, no-overwrite,
-CAPTCHA, navigation, review and submission behavior. `run_js` instructions explain
-expression/IIFE syntax and prohibit bypassing guarded refusals.
+CAPTCHA, navigation, review and submission behavior. The agent has no tool that runs
+its own JavaScript in the page: every action goes through the packaged tools.
 
 The tool observation adapter gives popup textboxes and comboboxes the same
 combobox role/capability, keeping identities stable across shared-observer role

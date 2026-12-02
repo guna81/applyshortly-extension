@@ -27,7 +27,7 @@ const profile = { full_name: "Asha Kumar", email: "asha@example.test", preferenc
 const make = (request, extra = {}) => formAgent({}, profile, { title: "Engineer", company_name: "Acme", location: "Berlin", description: "Build things." }, request, undefined, true, undefined, { vision: false, ...extra });
 const body = (obs, more = {}) => ({ observation: obs, results: [], request_id: "r", ...more });
 
-test("one step: the model gets system + snapshot, native tools and run_js; a write becomes a loop action with ids", async () => {
+test("one step: the model gets system + snapshot, native tools without run_js; a write becomes a loop action with ids", async () => {
   const { request, seen } = scripted({ text: "Filling the name.", tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] });
   const step = make(request);
   const plan = await step(body(observation([el("e1", "textbox", "First name")])));
@@ -42,7 +42,7 @@ test("one step: the model gets system + snapshot, native tools and run_js; a wri
   assert.match(seen[0].messages[0].content, /Asha/, "the candidate profile is in the system message");
   assert.match(seen[0].messages[1].content, /First name/, "the page snapshot is the user message");
   assert.equal(seen[0].look.native_tools, true);
-  assert.equal(seen[0].look.allow_js, true);
+  assert.equal(seen[0].look.allow_js, undefined);
   assert.deepEqual(seen[0].look.history ?? [], []);
 });
 
@@ -288,14 +288,6 @@ test("click_at becomes a click on the one control under the point", async () => 
   const step = make(request);
   const plan = await step(body(observation([el("e1", "button", "Next", { bounds: [0, 0, 100, 40] })], { viewport_width: 800, viewport_height: 600 })));
   assert.deepEqual([plan.actions[0].type, plan.actions[0].ref], ["click", "e1"]);
-});
-
-test("run_js becomes a run_js action carrying the code", async () => {
-  const { request } = scripted({ tool_calls: [call("run_js", { code: "document.title" })] });
-  const step = make(request);
-  const plan = await step(body(observation([el("e1", "textbox", "Name")])));
-  assert.deepEqual([plan.actions[0].type, plan.actions[0].code], ["run_js", "document.title"]);
-  assert.equal(plan.actions[0].observation_id, "obs-1");
 });
 
 test("older snapshots shrink to a stub while the latest snapshot carries current delta metadata", async () => {

@@ -28,11 +28,11 @@ const MAX_PAGE_READS = 2;
 const DRAFT_REQUEST = "Draft it for me";
 const UI_ACTIONS = ["draft", "skip", "on_page"];
 const READ_TOOLS = new Set(["find", "read_page", "get_page_text", "screenshot", "read_console", "read_network", "web_fetch", "search_saved_answers"]);
-const ACTION_TOOLS = new Set(["type_text", "select_option", "press_key", "click", "click_at", "check", "upload", "scroll", "wait", "wait_for", "hover", "drag", "switch_tab", "fill_form", "options", "review", "run_js"]);
+const ACTION_TOOLS = new Set(["type_text", "select_option", "press_key", "click", "click_at", "check", "upload", "scroll", "wait", "wait_for", "hover", "drag", "switch_tab", "fill_form", "options", "review"]);
 const ALIAS: Record<string, string> = { type_text: "type", select_option: "select", press_key: "press" };
 // After one of these the page may change, so a message's batch ends there; some stand alone.
-const ENDS_BATCH = new Set(["click", "press", "scroll", "switch_tab", "wait", "wait_for", "drag", "review", "options", "run_js"]);
-const ALONE = new Set(["review", "options", "wait", "wait_for", "switch_tab", "run_js"]);
+const ENDS_BATCH = new Set(["click", "press", "scroll", "switch_tab", "wait", "wait_for", "drag", "review", "options"]);
+const ALONE = new Set(["review", "options", "wait", "wait_for", "switch_tab"]);
 
 const blankState = (): any => ({ session: crypto.randomUUID(), messages: [], pending: [], carry: [], gs: newGuardState(), asked: [], answered: [], doneRefusals: 0, nudges: 0, questions: 0, tokens: 0, refusedTurns: 0, typedLinks: [], pages: {}, saved: {}, searchedAnswers: [], filled: {}, verified: {}, unverified: {}, observed: {}, pageContext: null, pageText: null, instructions: [] });
 const clone = (value: any) => JSON.parse(JSON.stringify(value));
@@ -131,7 +131,6 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           const shown = r.result;
           const fresh = obs.elements.find((e: any) => e.ref === item.ref);
           const extra = item.type === "review" ? ` ${JSON.stringify({ needs_attention: attention(obs), field_count: shown?.field_count ?? scanFields(obs).fields.length })}`
-            : item.type === "run_js" ? ` returned ${cut(JSON.stringify(shown?.value ?? null), 1500)}`
             : item.type === "options" ? ` ${cut(JSON.stringify(shown ?? null), 1500)}`
             : fresh && ["type", "select", "check"].includes(item.type) && (shown?.value_after ?? shown?.value ?? shown?.checked) === undefined ? `. The page now shows ${JSON.stringify(cut(fresh.value ?? (fresh.checked !== undefined ? String(fresh.checked) : ""), 200))}` : "";
           // Typed text that vanished: the box only keeps a choice from its suggestions.
@@ -224,7 +223,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       }
       st.tokens += Math.ceil((system.length + last.text.length + JSON.stringify(history).length) / 4);
       const raw = await request(config, [{ role: "system", content: system }, { role: "user", content: last.text }], MAX_TOKENS,
-        { images, native_tools: true, allow_js: true, history, results: toWire(last).results });
+        { images, native_tools: true, history, results: toWire(last).results });
       const reply = typeof raw === "string" ? { text: raw, tool_calls: [] } : raw ?? {};
       if (reply.tool_calls_unsupported) throw new Error("This AI provider cannot call tools, which the form agent needs. Choose another provider in the extension settings.");
       ctx.turns += 1; ctx.shot = false;
