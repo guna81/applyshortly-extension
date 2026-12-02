@@ -144,7 +144,7 @@ export function explain(error) {
     return "ApplyShortly doesn't have the form agent yet. Use the assistant chat for now; the agent works once ApplyShortly is updated.";
   }
   if (error?.status === 410) return "This agent session ended. Run the agent again.";
-  if (error?.status === 401 || error?.status === 403) return "ApplyShortly didn't accept the API key. Sign in again from settings.";
+  if (error?.status === 401 || error?.status === 403) return "You're not signed in to ApplyShortly. Open settings and sign in again.";
   return error?.message || String(error);
 }
 

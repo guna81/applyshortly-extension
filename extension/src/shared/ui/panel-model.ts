@@ -229,8 +229,8 @@
     }
     if (status === 401 || status === 403 || /api key|unauthori[sz]ed|forbidden/i.test(msg)) {
       return {
-        title: "ApplyShortly didn't accept the API key",
-        detail: "Open settings and paste a current key.",
+        title: "You're not signed in to ApplyShortly",
+        detail: "Open settings and sign in again.",
         action: "settings",
       };
     }
