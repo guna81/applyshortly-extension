@@ -37,7 +37,7 @@ try {
 } catch { /* no storage events: the value at the start of the run stands */ }
 
 const normalizeEngine = (value: unknown): ExtensionEngine => (value === "rules_led" || value === "ai_led" || value === "auto" ? value : "auto");
-const DEFAULT_SETTINGS: ExtensionSettings = { baseUrl: "http://localhost:3000", token: "", aiDrafts: true, autoApply: false, autoShowLauncher: true, autopilotWindows: true, extensionEngine: "auto", agentVision: true, fillOptional: true, saveLearnedAnswers: false };
+const DEFAULT_SETTINGS: ExtensionSettings = { baseUrl: "http://localhost:3000", token: "", aiDrafts: true, autoApply: false, autoShowLauncher: true, autopilotWindows: true, extensionEngine: "auto", agentVision: true, fillOptional: true, saveLearnedAnswers: true };
 const PROFILE_TTL_MS = 60_000;
 // The floating "Start applying" button is on unless the user turned it off, and never on a site they hid it on.
 const launcherSite = (url: string) => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } };
@@ -110,7 +110,7 @@ function syncOutcome(event = null) {
     const owner = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${s.baseUrl}|${s.token}`))));
     const stored = (await chrome.storage.local.get("outcomeQueue")).outcomeQueue;
     const events = stored?.owner === owner ? stored.events : [];
-    if (event) events.push({ application_id: event.application_id, event: event.event, url: event.url, note: event.note, ...(event.event === "submitted" && s.saveLearnedAnswers === true ? { save_answers: true } : {}) });
+    if (event) events.push({ application_id: event.application_id, event: event.event, url: event.url, note: event.note, ...(event.event === "submitted" && s.saveLearnedAnswers !== false ? { save_answers: true } : {}) });
     const save = async () => {
       // A connection changed while a request was in flight: never restore the old account's queue.
       const current = await settings();
@@ -629,7 +629,7 @@ async function agentReport(appId: any, event: string, res: any, url: any) {
 }
 
 /** Starts the agent in a tab: from an extension page (finds the application by URL) or the page's panel. */
-async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, allowCreditFallback = true) {
+async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, allowCreditFallback = true, page: any = null) {
   const owner = await settings();
   const isAuto = owner.extensionEngine === "auto";
   const modelDriven = owner.extensionEngine === "ai_led" || isAuto;
@@ -646,7 +646,12 @@ async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, 
   }
   const b = await bridge();
   const localFixture = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
-  const app = appId != null ? await b.application(appId) : (localFixture ? null : (await b.lookup(url) ?? await b.trackApplication({ url: url.split("#")[0], title: clip((await chrome.tabs.get(tabId)).title, 300) })));
+  const trackPage = async () => {
+    const title = clip(page?.title || (await chrome.tabs.get(tabId)).title, 300);
+    const company = clip(page?.company, 200);
+    return b.trackApplication({ url: url.split("#")[0], title, ...(company ? { company } : {}) });
+  };
+  const app = appId != null ? await b.application(appId) : (localFixture ? null : (await b.lookup(url) ?? await trackPage()));
   const id = app?.id ?? null;
   const p = await profile();
   await setTab(tabId, { appId: id, origin: new URL(url).origin, tracked: id !== null });
@@ -876,7 +881,7 @@ const handlers = {
   openWebsite: (msg) => openWebsite(msg.path),
   connectionSettings: async () => {
     const s = await settings();
-    return { baseUrl: s.baseUrl, configured: Boolean(s.token), extensionEngine: s.extensionEngine, agentVision: s.agentVision !== false, fillOptional: s.fillOptional !== false, aiDrafts: s.aiDrafts, autoApply: s.autoApply === true, autoShowLauncher: s.autoShowLauncher !== false, launcherHiddenSites: hiddenSites(s), saveLearnedAnswers: s.saveLearnedAnswers === true, autopilotWindows: s.autopilotWindows !== false, connectionType: s.connectionType ?? "manual" };
+    return { baseUrl: s.baseUrl, configured: Boolean(s.token), extensionEngine: s.extensionEngine, agentVision: s.agentVision !== false, fillOptional: s.fillOptional !== false, aiDrafts: s.aiDrafts, autoApply: s.autoApply === true, autoShowLauncher: s.autoShowLauncher !== false, launcherHiddenSites: hiddenSites(s), saveLearnedAnswers: s.saveLearnedAnswers !== false, autopilotWindows: s.autopilotWindows !== false, connectionType: s.connectionType ?? "manual" };
   },
   saveManualConnection: async (msg) => {
     const baseUrl = await platformOrigin();
@@ -979,8 +984,8 @@ const handlers = {
   status: (msg: any) => status(msg.tabId, msg.url),
   // From the page's panel: its own tab. From an extension page: the tab it names.
   agentStart: (msg: any, sender: any) => (fromPage(sender)
-    ? agentStart(sender.tab.id, sender.url, msg.appId ?? null, msg.autoSubmit === true)
-    : agentStart(msg.tabId, msg.url, msg.appId ?? null, msg.autoSubmit === true, msg.debug === true, msg.disableCreditFallback !== true)), // debug & disableCreditFallback only from an extension page (test harnesses), never from a web page
+    ? agentStart(sender.tab.id, sender.url, msg.appId ?? null, msg.autoSubmit === true, false, true, msg.page ?? null)
+    : agentStart(msg.tabId, msg.url, msg.appId ?? null, msg.autoSubmit === true, msg.debug === true, msg.disableCreditFallback !== true, msg.page ?? null)), // debug & disableCreditFallback only from an extension page (test harnesses), never from a web page
   agentControl: (msg: any, sender: any) => agentControl(fromPage(sender) ? sender.tab.id : msg.tabId, msg.action, msg.text),
   agentStatus: (msg: any, sender: any) => agentStatus(fromPage(sender) ? sender.tab.id : msg.tabId),
   openOptions: () => chrome.runtime.openOptionsPage(),

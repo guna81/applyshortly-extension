@@ -76,9 +76,10 @@
     });
   }
 
-  /** The job as this page shows it, so an AI draft on an untracked page knows what it answers for. */
+  /** The job as this page shows it, so an AI draft or tracked application knows the real role. */
   function pageJob() {
     if (typeof document === "undefined" || !document) return { title: "", company: "", description: "" };
+    if (typeof P?.extractPageJob === "function") return P.extractPageJob(document);
     const meta = (name) => document.querySelector(`meta[property="${name}"], meta[name="${name}"]`)?.getAttribute("content")?.trim() ?? "";
     const text = document.body?.innerText ?? document.body?.textContent ?? "";
     return {
@@ -316,8 +317,9 @@
     try {
       if (!state || state.appId !== appId) {
         panel.busy("Loading your profile…");
+        const job = pageJob();
         const [ctx, resume, coverLetter]: [any, any, any] = await Promise.all([
-          send({ type: "context", appId, page: { title: pageJob().title, company: pageJob().company } }),
+          send({ type: "context", appId, page: { title: job.title, company: job.company } }),
           loadResume(),
           loadCoverLetter(appId),
         ]);
@@ -1084,13 +1086,24 @@
 
   // ------------------------------------------------------------------ lifecycle
 
+  function manualSubmitButton(form: Element | null) {
+    const fields = state?.results?.length ? state.results.map((r) => r.field) : form ? [{ el: form }] : [];
+    return (
+      F.findSubmitButton(document, fields) ??
+      (form ? F.findSubmitButton(document, [{ el: form }]) : null) ??
+      F.findSubmitButton(document, [])
+    );
+  }
+
   // A native form submit (the user clicked the site's submit button). Pages that submit with
   // fetch instead are covered by the confirmation-page check or the panel's "I already submitted".
   document.addEventListener(
     "submit",
     (event) => {
-      if (autoSubmitting || attemptPending || state?.appId == null || !state.results.length) return;
-      const button = F.findSubmitButton(document, state.results.map((r) => r.field)) ?? F.findSubmitButton(document, []);
+      if (autoSubmitting || attemptPending || state?.appId == null) return;
+      const form = event.target instanceof Element ? event.target.closest("form") : null;
+      if (!state.results.length && !form?.querySelector('input, textarea, select, [role="combobox"], [role="radiogroup"]')) return;
+      const button = manualSubmitButton(form);
       if (!button || (event.submitter && event.submitter !== button)) return;
       void report("submission_attempted", { note: "form submit event; confirmation not yet detected" });
     },
@@ -1100,12 +1113,14 @@
   // SPA forms may send through fetch without a native submit event. Observe the user's final
   // button click too, while treating it only as an attempt until receipt evidence appears.
   document.addEventListener("click", (event) => {
-    if (autoSubmitting || attemptPending || !state?.results.length || state.appId == null) return;
+    if (autoSubmitting || attemptPending || state?.appId == null) return;
     const target = event.target instanceof Element ? event.target.closest('button, input[type="submit"], [role="button"]') : null;
-    const button = F.findSubmitButton(document, []);
-    if (!target || target !== button || target.matches(':disabled, [aria-disabled="true"]')) return;
-    if (state.results.some((r) => (r.field.required && !answeredNow(r.field)) || F.isInvalid(r.field))) return;
-    if (target.closest('form')?.querySelector(':invalid')) return;
+    if (!target || target.matches(':disabled, [aria-disabled="true"]')) return;
+    const form = target.closest("form");
+    if (!state.results.length && !form?.querySelector('input, textarea, select, [role="combobox"], [role="radiogroup"]')) return;
+    const button = manualSubmitButton(form);
+    if (!button || target !== button) return;
+    if (form?.querySelector(':invalid')) return;
     void report("submission_attempted", { note: "final submit clicked; confirmation not yet detected" });
   }, true);
 
@@ -1115,7 +1130,8 @@
     shownLog = [];
     panel.agent(true);
     try {
-      await send({ type: "agentStart", appId: state?.appId ?? null, autoSubmit });
+      const job = pageJob();
+      await send({ type: "agentStart", appId: state?.appId ?? null, autoSubmit, page: { title: job.title, company: job.company } });
       keepRunAlive();
       return true;
     } catch (err: any) {

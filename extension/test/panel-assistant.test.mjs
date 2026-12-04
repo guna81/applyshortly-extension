@@ -1313,6 +1313,26 @@ test('SPA submit clicks sync an attempt, then an explicit receipt syncs confirma
   page.win.close();
 });
 
+test('Greenhouse-style page with top Apply button and form Submit application button still tracks attempt and confirmation', async () => {
+  const form = `
+    <header><button type="button" aria-label="Apply">Apply</button></header>
+    <form id="application-form">
+      <label for="name">Full name</label><input id="name" required>
+      <button type="button" id="submit-btn">Submit application</button>
+    </form>`;
+  const page = panelPage(() => ({}), { form });
+  page.start();
+  await until(() => page.sent.find((m) => m.event?.event === 'filled'), 'fill');
+  page.win.document.querySelector('#submit-btn').click();
+  await until(() => page.sent.find((m) => m.event?.event === 'submission_attempted'), 'attempt');
+  const receipt = page.win.document.createElement('h1');
+  receipt.textContent = 'Thank you for applying.';
+  page.win.document.body.append(receipt);
+  await until(() => page.sent.find((m) => m.event?.event === 'submitted'), 'confirmation');
+  assert.equal(page.sent.filter((m) => m.event?.event === 'submitted').length, 1);
+  page.win.close();
+});
+
 test('a receipt in a plain paragraph confirms the attempt, like any site that skips headings and status regions', async () => {
   const page = panelPage(() => ({}), { form: '<label for="name">Full name</label><input id="name" required><button type="button">Submit</button>' });
   page.start();

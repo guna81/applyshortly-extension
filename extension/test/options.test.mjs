@@ -287,15 +287,15 @@ test('autoApply defaults to off and persists when toggled', async () => {
   }
 });
 
-test('saveLearnedAnswers defaults to off and persists opt-in', async () => {
+test('saveLearnedAnswers defaults to on and persists opt-out', async () => {
   const h = await setup({ signedIn: true });
   try {
     const toggle = h.document.querySelector('#saveLearnedAnswers');
-    assert.equal(toggle.checked, false);
-    toggle.checked = true;
+    assert.equal(toggle.checked, true);
+    toggle.checked = false;
     toggle.dispatchEvent(new h.window.Event('change'));
     await h.flush();
-    assert.equal(h.stored.saveLearnedAnswers, true);
+    assert.equal(h.stored.saveLearnedAnswers, false);
   } finally {
     h.close();
   }

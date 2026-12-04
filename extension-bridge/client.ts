@@ -53,6 +53,7 @@ export interface ExtensionProfile {
   skills: string[];
   experience: Record<string, unknown>[];
   education: Record<string, unknown>[];
+  languages?: Record<string, unknown>[];
   preferences: ExtensionPreferences | null;
   answers: ExtensionAnswer[];
   answers_total?: number;

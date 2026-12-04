@@ -17,6 +17,7 @@ export function candidateContext(profile: Partial<ExtensionProfile> & Record<str
     skills: profile.skills,
     experience: profile.experience,
     education: profile.education,
+    ...(Array.isArray(profile.languages) && profile.languages.length > 0 ? { languages: profile.languages } : {}),
     total_experience_years: profile.total_experience_years,
     preferences: profile.preferences,
     answers: profile.answers,
