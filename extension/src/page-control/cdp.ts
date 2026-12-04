@@ -153,6 +153,9 @@ export interface CdpApi {
   };
 }
 
+/** Longest the agent waits for the user to let go of the panel. */
+const POINTER_HOLD_MAX_MS = 15000;
+
 export class TabDriver {
   tabId: number;
   sources: string | string[];
@@ -163,6 +166,9 @@ export class TabDriver {
   candidateTabs: Map<number, CdpTabInfo>;
   axRefs: Map<number, string>;
   lastInteractionAt: number;
+  pointerHeld: boolean;
+  pointerWaiters: Set<() => void>;
+  pointerTimer: any;
   onTabChanged: ((tabId: number, url?: string) => Promise<void> | void) | null;
   dialog: DialogInfo | null;
   dialogWaiters: Set<(err: any) => void>;
@@ -188,6 +194,9 @@ export class TabDriver {
     this.candidateTabs = new Map();
     this.axRefs = new Map();
     this.lastInteractionAt = 0;
+    this.pointerHeld = false;
+    this.pointerWaiters = new Set();
+    this.pointerTimer = null;
     this.onTabChanged = null;
     this.dialog = null;
     this.dialogWaiters = new Set();
@@ -563,7 +572,30 @@ export class TabDriver {
     }
   }
 
+  /**
+   * The user is holding the mouse down on the ApplyShortly panel (dragging it, pressing a button).
+   * The agent's mouse and keys are the same input as the user's, so one of its clicks would end that
+   * press: they wait until it is released, and never more than 15 s in case the release is missed.
+   */
+  setPointerHeld(held: boolean): void {
+    clearTimeout(this.pointerTimer);
+    this.pointerHeld = held;
+    if (held) {
+      this.pointerTimer = setTimeout(() => this.setPointerHeld(false), POINTER_HOLD_MAX_MS);
+      return;
+    }
+    const waiters = [...this.pointerWaiters];
+    this.pointerWaiters.clear();
+    for (const resolve of waiters) resolve();
+  }
+
+  untilPointerFree(): Promise<void> {
+    if (!this.pointerHeld) return Promise.resolve();
+    return new Promise((resolve) => this.pointerWaiters.add(resolve));
+  }
+
   async click(x: number, y: number): Promise<void> {
+    await this.untilPointerFree();
     this.lastInteractionAt = Date.now();
     const at = { x: Math.round(x), y: Math.round(y) };
     await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
@@ -571,11 +603,13 @@ export class TabDriver {
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...at });
   }
 
-  insertText(text: string): Promise<any> {
+  async insertText(text: string): Promise<any> {
+    await this.untilPointerFree();
     return this.send("Input.insertText", { text });
   }
 
   async typeKeys(text: string): Promise<void> {
+    await this.untilPointerFree();
     this.lastInteractionAt = Date.now();
     for (const ch of text) {
       await this.send("Input.dispatchKeyEvent", { type: "keyDown", key: ch, text: ch, unmodifiedText: ch });
@@ -584,11 +618,13 @@ export class TabDriver {
   }
 
   async hover(x: number, y: number): Promise<void> {
+    await this.untilPointerFree();
     this.lastInteractionAt = Date.now();
     await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(x), y: Math.round(y) });
   }
 
   async drag(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
+    await this.untilPointerFree();
     this.lastInteractionAt = Date.now();
     const at = (p: { x: number; y: number }) => ({ x: Math.round(p.x), y: Math.round(p.y) });
     await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at(from) });
@@ -603,6 +639,7 @@ export class TabDriver {
   async press(name: string): Promise<void> {
     const info = KEYS[name];
     if (!info) throw new Error(`Unsupported key ${name}`);
+    await this.untilPointerFree();
     await this.send("Input.dispatchKeyEvent", { type: info.text ? "keyDown" : "rawKeyDown", ...info });
     const { text: _text, ...up } = info;
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...up });

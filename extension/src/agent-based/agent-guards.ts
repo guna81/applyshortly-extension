@@ -54,8 +54,9 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
   const grouped = (el: any) => isChoiceOption(el) || (el.role === "checkbox" && Boolean(el.group));
   const chosenIn = (obs: any, el: any) => obs.elements.some((m: any) => grouped(m) && (el.group ? m.group === el.group && m.frame === el.frame && m.section === el.section : m.ref === el.ref) && choiceState(m) === true);
   const empty = (el: any) => !el.disabled && !el.user_edited && (["checkbox", "radio"].includes(el.role) ? !el.checked : !String(el.value ?? "").trim() || PLACEHOLDER.test(String(el.value).trim()) || isBarePhonePrefix(el));
-  const hasFile = (file: any) => (file === "resume" ? Boolean(candidate.has_resume_file) : file === "cover_letter" ? Boolean(job?.cover_letter) : false);
-  const anyFileAvailable = () => Boolean(candidate.has_resume_file || job?.cover_letter);
+  const hasCoverLetter = Boolean(job?.cover_letter || candidate.has_cover_letter_file);
+  const hasFile = (file: any) => (file === "resume" ? Boolean(candidate.has_resume_file) : file === "cover_letter" ? hasCoverLetter : false);
+  const anyFileAvailable = () => Boolean(candidate.has_resume_file || hasCoverLetter);
 
   // `question` is the text that was asked: when the page re-rendered and the ref is gone, the skip still holds by that text.
   const skip = (state: any, obs: any, ref: string, question = "") => {
@@ -128,7 +129,7 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
       if (typeof action.text !== "string" || !action.text.trim() || action.text.length > 2000) return refuse("The answer text is missing or too long.");
 
       if (action.type === "type" && Number.isInteger(el.text_limit) && action.text.length > el.text_limit) return refuse(`The control accepts at most ${el.text_limit} characters.`);
-      if (action.type === "select" && el.options?.length && !el.options.includes(action.text)) return refuse("Choose an option exactly as shown by the control.");
+      if (action.type === "select" && el.options?.length && !el.options.includes(action.text)) return refuse(el.options.length >= 15 ? "Choose an option exactly as shown by the control. This list is long: call options with query (a word of the answer) to read the exact text." : "Choose an option exactly as shown by the control.");
 
       const name = `${el.group ?? ""} ${el.name ?? ""}`;
       const userSaidIt = answered !== undefined && answered.trim().toLowerCase() === action.text.trim().toLowerCase();

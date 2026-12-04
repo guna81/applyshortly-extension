@@ -146,7 +146,11 @@
     const name = cleanLabel(el.getAttribute("name") || "");
     const named = placeholder && !GENERIC_LABEL.test(placeholder) ? placeholder : name || placeholder;
     // A generic name is still better than none (it keeps the box listed), after the aria text.
-    return GENERIC_LABEL.test(named) && aria ? aria : named || aria;
+    const result = GENERIC_LABEL.test(named) && aria ? aria : named || aria;
+    if (result || el.tagName !== "SELECT") return result;
+    // An unlabeled dropdown (a date row's Month and Year boxes): its empty-value prompt option names it.
+    const prompt = Array.from<HTMLOptionElement>((el as HTMLSelectElement).options ?? []).find((o) => !o.value);
+    return prompt ? cleanLabel(prompt.textContent) : result;
   }
 
   /**
@@ -917,7 +921,22 @@
     const id = radio.getAttribute("id");
     const root = rootOf(radio);
     const label = (id && root.querySelector(`label[for="${CSS.escape(id)}"]`)) || radio.closest("label");
-    return cleanLabel(label?.textContent || radio.getAttribute("aria-label") || radio.value);
+    return cleanLabel(label?.textContent || optionRowText(radio) || radio.getAttribute("aria-label") || radio.value);
+  }
+
+  /**
+   * The text a person reads beside an option whose label is drawn empty (a styled circle as label[for]): the
+   * smallest box around this option that holds no other option of its group. Its aria-label often repeats the
+   * question, which would name every option alike ("Yes" and "No" both read as the question).
+   */
+  function optionRowText(input) {
+    const others = input.name ? [...rootOf(input).querySelectorAll(`input[type="${input.type}"][name="${CSS.escape(input.name)}"]`)].filter((o) => o !== input) : [];
+    for (let n = input.parentElement, depth = 0; n && depth < 4 && n.tagName !== "FIELDSET" && n.tagName !== "FORM"; n = n.parentElement, depth++) {
+      if (others.some((o) => n.contains(o))) break;
+      const text = cleanLabel(n.textContent || "");
+      if (text) return text.length <= 200 ? text : "";
+    }
+    return "";
   }
 
   // ---------------------------------------------------------------- answers from the profile

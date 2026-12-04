@@ -19,7 +19,7 @@ const FORM = `
     </fieldset>
   </form>`;
 
-function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), app = { title: "Engineer", company_name: "Acme" }, context, hello, launcherProfile, url = "https://jobs.example/apply" } = {}) {
+function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), app = { title: "Engineer", company_name: "Acme" }, context, hello, launcherProfile, url = "https://jobs.example/apply", openPanel = true } = {}) {
   const dom = new JSDOM(`<!doctype html><body>${form}</body>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
   const win = dom.window;
   win.CSS = { escape: (s) => String(s).replace(/["\\]/g, "\\$&") };
@@ -27,7 +27,21 @@ function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), ap
   win.HTMLElement.prototype.scrollIntoView = () => {};
   // The real panel uses a closed shadow root; open it so the test can read it.
   const attach = win.Element.prototype.attachShadow;
-  win.Element.prototype.attachShadow = function () { return attach.call(this, { mode: "open" }); };
+  win.Element.prototype.attachShadow = function () {
+    const shadow = attach.call(this, { mode: "open" });
+    // The panel starts compact. Most tests read the full panel, so expand it once the way a
+    // user would: with the size button, the first time the compact panel shows.
+    if (openPanel) {
+      const opener = new win.MutationObserver(() => {
+        const toggle = shadow.querySelector('.p.compact [data-act="compact"]');
+        if (!toggle) return;
+        opener.disconnect();
+        toggle.click();
+      });
+      opener.observe(shadow, { childList: true, subtree: true });
+    }
+    return shadow;
+  };
 
   const sent = [];
   let onMessage;
@@ -524,7 +538,132 @@ test("the countdown ticks in place: Cancel keeps focus and is announced once", a
   await tick(200);
 });
 
-test("the panel can shrink and remembers it, and has no left/right dock button", async () => {
+test("the panel starts compact and opens in full by itself only when the agent needs an answer", async () => {
+  const page = panelPage(() => null, {
+    openPanel: false,
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
+  });
+  page.start();
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
+  const compact = () => page.shadow().querySelector(".p")?.classList.contains("compact");
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"] });
+  await tick(20);
+  assert.ok(compact(), "working: compact");
+
+  const ask = { kind: "question", text: "Willing to relocate?" };
+  page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: ask });
+  await until(() => page.shadow().querySelector(".p:not(.compact) .composer"), "full panel for a question");
+
+  // Made compact by the user: the same question doesn't expand it, a new one does.
+  page.shadow().querySelector('[data-act="compact"]').click();
+  assert.ok(compact());
+  page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: ask });
+  await tick(20);
+  assert.ok(compact());
+  page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: { kind: "question", text: "Notice period?" } });
+  await until(() => !compact(), "expanded for the next question");
+
+  // Answered, and the next question follows quickly: the panel stays full the whole time, no flash shut.
+  const shapes = [];
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name", "Answered notice period"] });
+  await tick(20);
+  shapes.push(compact());
+  page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: { kind: "question", text: "Start date?" } });
+  await tick(20);
+  shapes.push(compact());
+  assert.deepEqual(shapes, [false, false], "stays full between two questions");
+
+  // Answered and working for a few seconds without a new question: back to the compact view.
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name", "Answered start date"] });
+  await tick(20);
+  assert.ok(!compact(), "not straight after the answer");
+  await tick(4200);
+  assert.ok(compact(), "compact again while working");
+
+  // Shrunk to the floating button: a new question opens it too.
+  page.shadow().querySelector('[aria-label="Minimise"]').click();
+  assert.ok(page.shadow().querySelector(".pill"));
+  page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: { kind: "question", text: "Salary?" } });
+  await until(() => page.shadow().querySelector(".p:not(.compact)"), "opened from the floating button");
+  page.win.close();
+});
+
+test("a click survives an agent update between press and release", async () => {
+  const page = panelPage(() => null, {
+    openPanel: false,
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
+  });
+  page.start();
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], field_done: 1, field_total: 9 });
+  const toggle = await until(() => page.shadow().querySelector('[data-act="compact"]'), "panel");
+  toggle.dispatchEvent(new page.win.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name", "Filled Email"], field_done: 2, field_total: 9 });
+  await tick(20);
+  assert.ok(toggle.isConnected, "not replaced while pressed");
+  toggle.dispatchEvent(new page.win.MouseEvent("pointerup", { bubbles: true, button: 0 }));
+  toggle.click();
+  assert.ok(!page.shadow().querySelector(".p").classList.contains("compact"), "the click landed");
+  await tick(20);
+  page.win.close();
+});
+
+test("holding the panel during a fill makes the agent wait until the user lets go", async () => {
+  const page = panelPage(() => null, {
+    openPanel: false,
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
+  });
+  page.start();
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], field_done: 1, field_total: 9 });
+  const head = await until(() => page.shadow().querySelector(".p .h"), "panel");
+  head.setPointerCapture = () => {};
+  const at = (type, x, y) => head.dispatchEvent(new page.win.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+  const holds = () => page.sent.filter((m) => m.type === "panelPointer").map((m) => m.down);
+  at("pointerdown", 900, 700);
+  at("pointermove", 600, 300);
+  assert.deepEqual(holds(), [true], "the agent is told the panel is held");
+  at("pointerup", 600, 300);
+  assert.deepEqual(holds(), [true, false], "and told when it is let go");
+  page.message({ type: "agentUpdate", status: "stopped", agent_engine: "ai_led", appId: 5, log: [] });
+  await tick(20);
+  const head2 = page.shadow().querySelector(".p .h");
+  head2.dispatchEvent(new page.win.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  head2.dispatchEvent(new page.win.MouseEvent("pointerup", { bubbles: true, button: 0 }));
+  assert.deepEqual(holds(), [true, false], "nothing is sent once no run is open");
+  page.win.close();
+});
+
+test("the floating button can be dragged without opening, and keeps its place", async () => {
+  const page = panelPage(() => null, {
+    openPanel: false,
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
+  });
+  page.start();
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
+  (await until(() => page.shadow().querySelector('[aria-label="Minimise"]'), "panel")).click();
+  const pill = await until(() => page.shadow().querySelector(".pill"), "floating button");
+  pill.setPointerCapture = () => {};
+  const at = (type, x, y) => pill.dispatchEvent(new page.win.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+  at("pointerdown", 900, 700);
+  at("pointermove", 600, 300);
+  // The agent reports mid-drag: the button being dragged stays put.
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Email"] });
+  await tick(10);
+  assert.ok(pill.isConnected, "not replaced while dragging");
+  at("pointerup", 600, 300);
+  pill.click(); // the release after a drag
+  assert.equal(page.shadow().querySelector(".p"), null, "a drag is not a click");
+  assert.equal(pill.style.top !== "" && pill.style.left !== "", true);
+  await tick(10);
+  assert.ok(page.saved.panelPos && Number.isFinite(page.saved.panelPos.left));
+  // A plain click still opens it.
+  page.shadow().querySelector(".pill").click();
+  assert.ok(page.shadow().querySelector(".p"));
+  page.win.close();
+});
+
+test("the panel can shrink, starts compact on a new page, and has no left/right dock button", async () => {
   const page = panelPage(() => ({}), { form: AUTO_FORM });
   page.start();
   await until(() => page.shadow()?.querySelector(".composer"), "panel");
@@ -533,11 +672,9 @@ test("the panel can shrink and remembers it, and has no left/right dock button",
   act("compact").click();
   assert.ok(page.shadow().querySelector(".p").classList.contains("compact"));
   assert.equal(act("compact").getAttribute("aria-pressed"), "true");
-  await tick(50);
-  assert.equal(page.saved.panelCompact, true);
 
-  // A new page starts with what the user chose, docked right even if "left" was stored earlier.
-  const next = panelPage(() => ({}), { form: AUTO_FORM });
+  // A new page starts compact, docked right even if "left" was stored earlier.
+  const next = panelPage(() => ({}), { form: AUTO_FORM, openPanel: false });
   Object.assign(next.saved, page.saved, { panelDock: "left" });
   next.start();
   await until(() => next.shadow()?.querySelector(".p"), "panel");
@@ -1273,6 +1410,55 @@ test("browser manual handoff sends page questions back to the browser controller
   input.dispatchEvent(new page.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await until(() => page.sent.filter((m) => m.type === "agentControl" && m.action === "message"), "page question delivered to browser");
   assert.equal(page.sent.find((m) => m.type === "agentControl" && m.action === "message").text, "Can you see the City field?");
+});
+
+test("a run the background lost picks up again from the page, keeping the chat and the user's message", async () => {
+  const page = panelPage(() => null, { context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }) });
+  page.start();
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
+  page.message({ type: "agentUpdate", status: "ready", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], message: "Everything I could fill is done." });
+  await tick(20);
+  // Chrome ended the background while the user looked at the form: the run is gone there.
+  let lost = true;
+  page.handlers.agentControl = () => {
+    if (!lost) return true;
+    lost = false;
+    throw Object.assign(new Error("The agent isn't running in this tab."), { code: "agent_not_running" });
+  };
+  const input = page.shadow().querySelector(".composer-input");
+  input.value = "hello";
+  input.dispatchEvent(new page.win.Event("input", { bubbles: true }));
+  input.dispatchEvent(new page.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await until(() => page.sent.filter((m) => m.type === "agentControl" && m.action === "message" && m.text === "hello").length >= 2 ? [1] : [], "message re-sent to the new run");
+  assert.equal(page.sent.filter((m) => m.type === "agentStart").length, 2, "a new run started");
+  const text = page.shadow().querySelector(".body").textContent;
+  assert.match(text, /lost my place/);
+  assert.match(text, /hello/, "the chat is kept");
+  assert.doesNotMatch(text, /isn't running/);
+  page.win.close();
+});
+
+test("while a run is open the page checks in with the background so Chrome doesn't end it", async () => {
+  const page = panelPage(() => null, { context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }) });
+  const timers = [];
+  const realInterval = page.win.setInterval.bind(page.win);
+  page.win.setInterval = (fn, ms) => { if (ms === 20000) { timers.push(fn); return 1; } return realInterval(fn, ms); };
+  page.win.clearInterval = () => {};
+  page.handlers.agentStatus = () => ({ status: "ready" });
+  page.start();
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
+  page.message({ type: "agentUpdate", status: "ready", agent_engine: "ai_led", appId: 5, log: [] });
+  await tick(20);
+  assert.equal(timers.length, 1, "one check-in timer");
+  timers[0]();
+  await until(() => page.sent.filter((m) => m.type === "agentStatus"), "check-in sent");
+  page.message({ type: "agentUpdate", status: "stopped", agent_engine: "ai_led", appId: 5, log: [] });
+  await tick(20);
+  const before = page.sent.filter((m) => m.type === "agentStatus").length;
+  timers[0]();
+  await tick(20);
+  assert.equal(page.sent.filter((m) => m.type === "agentStatus").length, before, "no check-ins once the run has ended");
+  page.win.close();
 });
 
 test("controller starts the controller before filling and accepts page questions while running", async () => {

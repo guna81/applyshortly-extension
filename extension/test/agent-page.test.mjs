@@ -893,3 +893,59 @@ test("shadow DOM form resolves label[for], skips hidden backing controls, reads 
   assert.equal(submit?.textContent?.trim(), "Apply now");
   win.close();
 });
+
+test("a click on a hidden radio's label counts as landing on the radio", () => {
+  // LinkedIn Easy Apply: the radio is opacity 0 and has no size; the drawn circle is its empty label[for].
+  const { A, doc, win, observe } = page(`<fieldset><legend>Notice period</legend><input type="radio" id="r1" name="n" style="opacity:0"><label for="r1"></label><span>1 month</span></fieldset><p id="other">Elsewhere</p>`);
+  const radio = doc.querySelector("#r1"), label = doc.querySelector("label"), other = doc.querySelector("#other");
+  radio.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
+  label.getBoundingClientRect = () => ({ left: 10, top: 100, right: 30, bottom: 120, width: 20, height: 20 });
+  const ref = observe().elements.find((e) => e.role === "radio").ref;
+  const b = plain(A.box(ref));
+  assert.deepEqual([b.x, b.y], [20, 110]);
+  doc.elementFromPoint = () => label;
+  assert.equal(A.hitTest(b.x, b.y, ref), true);
+  doc.elementFromPoint = () => other;
+  assert.equal(A.hitTest(b.x, b.y, ref), false);
+  assert.ok(win);
+});
+
+test("a control inside the window but below a scrolling modal body is scrolled into view", () => {
+  const { A, doc, win, observe } = page(`<div id="body" style="overflow-y:auto"><label for="e">Email</label><select id="e"><option>a@example.com</option></select></div>`);
+  win.innerHeight = 686; win.innerWidth = 1470;
+  const body = doc.querySelector("#body"), select = doc.querySelector("#e");
+  Object.defineProperty(body, "scrollHeight", { value: 900 });
+  Object.defineProperty(body, "clientHeight", { value: 476 });
+  body.getBoundingClientRect = () => ({ left: 335, top: 82, right: 1135, bottom: 558, width: 800, height: 476 });
+  // Inside the window (686 high) but under the modal body's visible edge (558).
+  select.getBoundingClientRect = () => ({ left: 360, top: 584, right: 1110, bottom: 616, width: 750, height: 32 });
+  let scrolled = 0;
+  select.scrollIntoView = () => { scrolled++; };
+  const ref = observe().elements.find((e) => e.role === "combobox" || e.name === "Email").ref;
+  A.box(ref);
+  assert.equal(scrolled, 1);
+  // Once it is inside the modal body's visible area it stays put.
+  select.getBoundingClientRect = () => ({ left: 360, top: 300, right: 1110, bottom: 332, width: 750, height: 32 });
+  A.box(ref);
+  assert.equal(scrolled, 1);
+});
+
+// LinkedIn Easy Apply (captured 2026-12-03): each radio's aria-label repeats the question, and its own text sits in a
+// label beside it; a date row's Month and Year dropdowns have no label at all.
+test("observe: radios are named by their own row, and an unlabeled dropdown by its prompt option", () => {
+  const { observe } = page(`<form>
+    <fieldset><legend>Are you comfortable commuting?</legend>
+      <div><input type="radio" name="c" id="cy" aria-label="Are you comfortable commuting?"><label for="cy">Yes</label></div>
+      <div><input type="radio" name="c" id="cn" aria-label="Are you comfortable commuting?"><span>No</span></div>
+    </fieldset>
+    <div><span>From</span>
+      <div><select><option value="">Month</option><option>January</option></select></div>
+      <div><select><option value="">Year</option><option>2020</option></select></div>
+    </div>
+  </form>`);
+  const els = observe().elements;
+  assert.deepEqual(els.filter((e) => e.role === "radio").map((e) => e.name), ["Yes", "No"]);
+  const selects = els.filter((e) => e.role === "select");
+  assert.equal(selects.length, 2);
+  for (const s of selects) assert.ok(s.name, "every dropdown has a name");
+});

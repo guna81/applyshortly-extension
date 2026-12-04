@@ -114,11 +114,37 @@
     return dialogs.at(-1) ?? null;
   }
 
+  /**
+   * The part of the window an element can show in: the viewport cut down by every ancestor that scrolls its content
+   * (a modal's scrolling body, a sidebar list). A control can sit inside the window yet below such a box's visible edge,
+   * where a click at its centre lands on the box's frame or footer instead.
+   */
+  function visibleArea(el) {
+    const win = el.ownerDocument.defaultView;
+    const area = { top: 0, left: 0, bottom: win.innerHeight, right: win.innerWidth };
+    const up = (node) => node.parentElement ?? (node.parentNode?.host || null);
+    for (let p = up(el); p && p !== el.ownerDocument.body && p !== el.ownerDocument.documentElement; p = up(p)) {
+      const cs = win.getComputedStyle?.(p);
+      if (!cs) break;
+      const r = p.getBoundingClientRect();
+      if (/auto|scroll|overlay/.test(cs.overflowY) && p.scrollHeight > p.clientHeight + 2) {
+        area.top = Math.max(area.top, r.top);
+        area.bottom = Math.min(area.bottom, r.bottom);
+      }
+      if (/auto|scroll|overlay/.test(cs.overflowX) && p.scrollWidth > p.clientWidth + 2) {
+        area.left = Math.max(area.left, r.left);
+        area.right = Math.min(area.right, r.right);
+      }
+      if (cs.position === "fixed") break; // nothing above a fixed box scrolls it
+    }
+    return area;
+  }
+
   function inViewport(el) {
     const r = el.getBoundingClientRect?.();
-    const win = el.ownerDocument.defaultView;
     if (!r || (!r.width && !r.height)) return true; // no layout (tests) or hidden file inputs
-    return r.bottom > 0 && r.right > 0 && r.top < win.innerHeight && r.left < win.innerWidth;
+    const a = visibleArea(el);
+    return r.bottom > a.top && r.right > a.left && r.top < a.bottom && r.left < a.right;
   }
 
   function buttonText(el) {
@@ -253,7 +279,8 @@
     if (field.kind === "select") {
       const chosen = el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
       const value = field.phoneFor ? F.countryText(field) : F.isEmpty(field) ? "" : clean(chosen?.text);
-      return [base(el, { role: "select", name: label, value, required, ...group, options: field.options.filter((o) => !F.isPlaceholderOption(o.text)).slice(0, 100).map((o) => clip(o.text, 500)), ...invalidInfo(field) })];
+      // Up to 300 options: a country or phone-code list has ~240 and India / United States sit past 100 (the model sees 15 and searches the rest).
+      return [base(el, { role: "select", name: label, value, required, ...group, options: field.options.filter((o) => !F.isPlaceholderOption(o.text)).slice(0, 300).map((o) => clip(o.text, 500)), ...invalidInfo(field) })];
     }
     if (field.kind === "radio") {
       return field.options.map((o) => base(o.el, {
@@ -608,7 +635,10 @@
       el = nested;
     }
     const target = find(ref);
-    return Boolean(target && el && (el === target || target.contains(el)) && !clickable(ref));
+    if (!target || !el) return false;
+    // `box` aims a hidden radio or checkbox at its label: landing on that label is landing on the control.
+    const aim = clickTarget(target);
+    return Boolean((el === target || target.contains(el) || el === aim || aim.contains(el)) && !clickable(ref));
   }
 
   /**
@@ -741,14 +771,39 @@
   }
 
   /**
-   * Scrolls only when the element is not fully in view: a field already on screen stays put, so
+   * Scrolls only when the element is not fully in view (the window and any scrolling box around it, such as a
+   * modal's body): a field already on screen stays put, so
    * filling a form doesn't jump the page back and forth between fields.
    */
   function revealIfHidden(el, options) {
     const r = el.getBoundingClientRect?.();
     const win = el.ownerDocument?.defaultView;
-    if (r && win && (r.width || r.height) && r.top >= 0 && r.left >= 0 && r.bottom <= win.innerHeight && r.right <= win.innerWidth) return;
+    if (r && win && (r.width || r.height)) {
+      const a = visibleArea(el);
+      if (r.top >= a.top && r.left >= a.left && r.bottom <= a.bottom && r.right <= a.right) return;
+    }
     el.scrollIntoView?.(options);
+  }
+
+  /**
+   * What a click on the control lands on: a radio or checkbox the site hides (opacity 0, no size) behind its own drawn
+   * circle is clicked through its label, as a person would.
+   */
+  function clickTarget(el) {
+    return el.matches?.("input[type=radio], input[type=checkbox]") && drawnElsewhere(el)
+      ? (el.closest("label") ?? (el.id ? rootOf(el).querySelector(`label[for="${CSS.escape(el.id)}"]`) : null) ?? el)
+      : el;
+  }
+
+  /**
+   * The input is not what a person sees: hidden, fully transparent, or a box too small to click (a 0x0 or 1x1
+   * input still has a client rect, so isVisible alone calls it visible).
+   */
+  function drawnElsewhere(el) {
+    if (!isVisible(el, true)) return true;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return true;
+    return Number(el.ownerDocument.defaultView?.getComputedStyle(el).opacity ?? 1) === 0;
   }
 
   /** Scrolls the element into view if needed and returns its box (this frame's viewport), or null. */
@@ -756,10 +811,7 @@
     const el = find(ref);
     if (!el) return null;
     revealIfHidden(el, { block: "center", inline: "center" });
-    const target = el.matches?.("input[type=radio], input[type=checkbox]") && !isVisible(el, true)
-      ? (el.closest("label") ?? (el.id ? rootOf(el).querySelector(`label[for="${CSS.escape(el.id)}"]`) : null) ?? el)
-      : el;
-    const r = target.getBoundingClientRect();
+    const r = clickTarget(el).getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, width: r.width, height: r.height };
   }
 

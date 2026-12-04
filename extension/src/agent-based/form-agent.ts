@@ -121,6 +121,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   const deliver = (body: any, obs: any) => {
     const results = st.carry.splice(0);
     const notes: string[] = [];
+    const tentativeReplies: Array<{ ref: string | null; key: string; id: string | null; group: string | null; prevAnswer?: string; prevGroupAnswer?: string }> = [];
     let replyUsed = false;
     for (const p of st.pending.splice(0)) {
       if (p.kind === "action") {
@@ -165,10 +166,21 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         if (body.skip_question) { guards.skip(st.gs, obs, p.ref, p.question); content = "The user will fill this themselves on the page. Do not ask about it again and do not write to it."; }
         else if (body.user_reply) {
           replyUsed = true;
+          const el = obs.elements.find((e: any) => e.ref === p.ref);
+          const id = el ? guards.identity(obs, el) : (p.field ?? null);
+          const group = el ? guards.groupKey(obs, el) : (p.group ?? null);
+          tentativeReplies.push({
+            ref: p.ref,
+            key: questionKey(p.question),
+            id,
+            group,
+            prevAnswer: id ? st.gs.answers[id] : undefined,
+            prevGroupAnswer: group ? st.gs.groupAnswers[group] : undefined,
+          });
           guards.recordAnswer(st.gs, obs, p.ref, body.user_reply);
           // The field's identity from when it was asked: refs can shift when the page changes before the reply arrives.
           st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000) });
-          content = `The user answered: ${JSON.stringify(cut(body.user_reply, 1000))}. This answer is final; use it. If it declines or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined.`;
+          content = `The user replied: ${JSON.stringify(cut(body.user_reply, 1000))}. If this answers the pending question, use it (and if it declines or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
         } else {
           content = body.user_message ? "The user sent a conversational message, not a field answer. Respond to that message; do not record it as an answer or fill the pending field from it." : "The user pressed Continue without answering (they may have dealt with it on the page). Look at the page again.";
           // Not answered (a chat message, Continue, or a session that ended and was reopened): the question may be asked
@@ -193,7 +205,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       for (const id of order) if (!results.some((r: any) => r.id === id)) results.push({ id, content: "No result was recorded for this call.", is_error: true });
       results.sort((a: any, b: any) => order.indexOf(a.id) - order.indexOf(b.id));
     }
-    return { results: last?.role === "assistant" ? results : [], notes };
+    return { results: last?.role === "assistant" ? results : [], notes, tentativeReplies };
   };
 
   /** The agent could not go on: hand the form back with the agent's own last words, nothing made up here. */
@@ -211,6 +223,29 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   /** One planning step's graph; `ctx` holds this step's page and input. */
   const buildGraph = (ctx: any) => {
     const { obs } = ctx;
+    const revertTentative = () => {
+      for (const t of ctx.tentativeReplies ?? []) {
+        st.asked = st.asked.filter((k: string) => k !== t.key);
+        const idx = st.answered.findLastIndex((a: any) => a.key === t.key && a.ref === t.ref);
+        if (idx >= 0) st.answered.splice(idx, 1);
+        if (t.id) {
+          if (t.prevAnswer === undefined) delete st.gs.answers[t.id];
+          else st.gs.answers[t.id] = t.prevAnswer;
+        }
+        if (t.group) {
+          if (t.prevGroupAnswer === undefined) delete st.gs.groupAnswers[t.group];
+          else st.gs.groupAnswers[t.group] = t.prevGroupAnswer;
+        }
+      }
+      ctx.tentativeReplies = [];
+    };
+    const touchesPending = (action: any) => {
+      const el = action.ref ? obs.elements.find((e: any) => e.ref === action.ref) : null;
+      const id = el ? guards.identity(obs, el) : null;
+      const group = el ? guards.groupKey(obs, el) : null;
+      return (ctx.tentativeReplies ?? []).some((t: any) =>
+        (t.ref && action.ref === t.ref) || (t.id && id === t.id) || (t.group && group === t.group));
+    };
     const model = async () => {
       compact(); // older snapshots shrink before every call, so only the latest goes out in full
       const last = st.messages.at(-1);
@@ -248,6 +283,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         }
         st.nudges = 0;
         // A conversational answer is not an application-field answer or a completion claim.
+        revertTentative();
         st.pending = [];
         return finish({ status: "ask_user", message: message.result.message, question: { kind: "click", text: "", optional: false } });
       }
@@ -316,6 +352,9 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         } else { put(`Unknown tool "${cut(c.name, 60)}".`, true); refused += 1; }
       }
       if (actions.length) {
+        if (ctx.tentativeReplies?.length && actions.some((a) => ["type", "select", "check", "upload"].includes(a.type)) && !actions.some(touchesPending)) {
+          revertTentative();
+        }
         st.carry = results; st.pending = pend; st.refusedTurns = 0;
         return finish({ status: "continue", message: message.result.message, actions });
       }
@@ -447,7 +486,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     const base = { guarded_commands: true, agent_engine: "ai_led", session_id: st.session, actions: [], filled: Object.values(st.filled), unresolved: [], question: null, ...(vision ? { want_screenshot: true, annotate_screenshot: true } : {}) };
     // A sign-in or verification the user must do on the page is theirs; the model is not asked.
     if (obs.blockers?.some((b: string) => b !== "captcha" || !hasApplicationFields(obs))) return { ...base, status: "ask_user", message: "", question: { kind: "blocker", text: "Complete the sign-in or verification on the page, then Continue." } };
-    const { results, notes } = deliver(body, obs);
+    const { results, notes, tentativeReplies } = deliver(body, obs);
     if (body.handoff_context) {
       const hc = body.handoff_context;
       if (Array.isArray(hc.wrote)) {
@@ -468,7 +507,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       if (Array.isArray(hc.failedFields) && hc.failedFields.length) {
         handoffBits.push(`Rule writes that failed or were unverified: ${JSON.stringify(hc.failedFields.slice(0, 10))}.`);
       }
-      handoffBits.push("Review the filled fields for any formatting/option mismatches or validation errors (you may fix rule-filled fields, but never overwrite user-edited fields), fill any remaining required or enabled optional fields, and call done once everything on this step is accurate and complete.");
+      handoffBits.push("Review the filled fields for any currency/unit mismatches, formatting/option mismatches, or validation errors (you may fix rule-filled fields, but never overwrite user-edited fields), fill any remaining required or enabled optional fields, and call done once everything on this step is accurate and complete.");
       notes.push(handoffBits.join(" "));
     }
     // Raw saved answers are candidate data. Matching them is the model's responsibility.
@@ -494,7 +533,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       memory: { answers: st.answered, instructions: [...new Set(st.instructions)] } });
     st.observed = signatures; st.pageContext = pageContext; st.pageText = obs.text;
     pushUser(text, stubText(obs), results);
-    const ctx = { obs, body, turns: 0, shot: Boolean(stuck) };
+    const ctx = { obs, body, turns: 0, shot: Boolean(stuck), tentativeReplies };
     const final = await buildGraph(ctx).invoke({ messages: [], outcome: null, turns: 0 });
     const plan = final.outcome;
     compact();

@@ -82,6 +82,41 @@ const contentTokens = (text: any): string[] => normalizeText(text)
   .split(/\s+/)
   .filter((w) => w.length >= 3 && !STOPWORDS.has(w));
 
+const CURRENCY_CODE = /\b(USD|EUR|GBP|INR|SGD|AED|CAD|AUD|BRL|JPY|CHF|NZD|MYR|PHP|NPR|PKR|BDT|LKR)\b/i;
+const CURRENCY_WORD: Array<[RegExp, string]> = [
+  [/\b(?:us\s*dollars?|dollars?)\b|us\$/i, "USD"],
+  [/\beuros?\b|€/i, "EUR"],
+  [/\b(?:pounds?|sterling)\b|£/i, "GBP"],
+  [/\brupees?\b|₹/i, "INR"],
+  [/\breais\b|r\$/i, "BRL"],
+];
+const NON_ANNUAL_PAY = /\b(?:per\s*(?:month|hour|hr|week|day)|monthly|hourly|weekly|daily|\/\s*(?:mo|month|hr|hour|wk|week|day)|in\s+thousands)\b/i;
+const LPA_PAY = /\b(?:lpa|(?:lakhs?|lacs?)(?:\s+per\s+annum)?)\b/i;
+
+function extractCurrency(text: string): string | null {
+  const code = CURRENCY_CODE.exec(text)?.[1];
+  if (code) return code.toUpperCase();
+  for (const [re, cur] of CURRENCY_WORD) {
+    if (re.test(text)) return cur;
+  }
+  if (/\$/.test(text)) return "USD";
+  return null;
+}
+
+function salaryRuleAnswer(rawLabel: string, rawAmount: any, prefs: any): string | null {
+  if (rawAmount == null || String(rawAmount).trim() === "") return null;
+  const labelCurrency = extractCurrency(rawLabel);
+  const prefCurrency = String(prefs?.currency ?? "").trim().toUpperCase();
+  if (labelCurrency && labelCurrency !== prefCurrency) return null;
+  if (NON_ANNUAL_PAY.test(rawLabel)) return null;
+  if (LPA_PAY.test(rawLabel)) {
+    if (prefCurrency !== "INR") return null;
+    const amount = Number(String(rawAmount).replace(/,/g, ""));
+    return amount > 0 && Number.isFinite(amount) ? String(amount / 100000) : null;
+  }
+  return String(rawAmount);
+}
+
 function matchSavedAnswer(el: any, profile: any): { answer: string; answer_id?: number } | null {
   const answers = Array.isArray(profile?.answers) ? profile.answers : [];
   if (!answers.length) return null;
@@ -114,11 +149,13 @@ function matchSavedAnswer(el: any, profile: any): { answer: string; answer_id?: 
   const labelTokens = new Set(contentTokens(rawLabel));
   if (labelTokens.size < 2) return null;
 
+  const labelCurrency = extractCurrency(rawLabel);
   let best: { answer: string; answer_id?: number; score: number } | null = null;
   for (const entry of answers) {
     const ans = String(entry?.answer ?? "").trim();
     if (!ans) continue;
     for (const pat of patternsOf(entry)) {
+      if (labelCurrency !== extractCurrency(pat)) continue;
       const patTokens = new Set(contentTokens(pat));
       if (patTokens.size < 2) continue;
       let shared = 0;
@@ -294,10 +331,10 @@ function matchProfileRule(el: any, profile: any, job: any, hasPhoneCountryField:
       : String(profile.total_experience_years);
   }
   if (/\b(?:expected|desired)\s*(?:annual\s*)?(?:salary|ctc|compensation|pay)\b/.test(l)) {
-    return prefs.expected_ctc != null ? String(prefs.expected_ctc) : null;
+    return salaryRuleAnswer(rawLabel, prefs.expected_ctc, prefs);
   }
   if (/\b(?:current|last\s*drawn)\s*(?:annual\s*)?(?:salary|ctc|compensation|pay)\b/.test(l)) {
-    return prefs.current_ctc != null ? String(prefs.current_ctc) : null;
+    return salaryRuleAnswer(rawLabel, prefs.current_ctc, prefs);
   }
   if (/\bstart\s*date\b|\bavailable\s*from\b/.test(l)) {
     if (prefs.available_from) return String(prefs.available_from);
@@ -314,6 +351,10 @@ function matchProfileRule(el: any, profile: any, job: any, hasPhoneCountryField:
     return prefs.willing_to_relocate ? "Yes" : "No";
   }
   if (/\bdegree\b|\bqualification\b/.test(l) && edu?.degree) return String(edu.degree);
+  if (el.role === "textarea" && /\bcover\s*letter\b/.test(l)) {
+    const letter = String(job?.cover_letter ?? profile?.cover_letter ?? "").trim();
+    if (letter) return letter;
+  }
 
   return null;
 }
@@ -400,7 +441,7 @@ export function ruleAgent(
   const canUpload = (obs: any, el: any): "resume" | "cover_letter" | null => {
     if (el.role !== "file") return null;
     const label = fieldLabel(el);
-    if (/cover.?letter/i.test(label)) return job?.cover_letter ? "cover_letter" : null;
+    if (/cover.?letter/i.test(label)) return (job?.cover_letter || profile?.cover_letter_url || profile?.cover_letter) ? "cover_letter" : null;
     const resume = /resume|résumé|\bcv\b|curriculum/i.test(label);
     // An optional resume box beside a required one is an autofill/parse helper: uploading there can make the
     // page rewrite the form from the parsed file (Zoho Recruit). The resume belongs in the required field.

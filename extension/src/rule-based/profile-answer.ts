@@ -78,7 +78,7 @@
       const withBranch = /branch|major|stream|speciali[sz]ation|discipline/.test(l) && edu.field_of_study;
       return sure(withBranch ? `${edu.institution} – ${edu.field_of_study}` : edu.institution);
     }
-    if (/cover letter/.test(l)) return check(app?.cover_letter);
+    if (/cover letter/.test(l)) return check(app?.cover_letter || profile.cover_letter);
     if (/(professional )?summary|about yourself|tell us about you|introduce yourself/.test(l)) {
       return check(app?.tailored_summary || profile.summary);
     }

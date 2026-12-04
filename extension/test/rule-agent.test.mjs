@@ -394,3 +394,41 @@ test("ruleAgent uploads the resume to the required resume field, not an optional
   assert.deepEqual(uploads, ["0.3"]);
   assert.equal(fields[0].value, "");
 });
+
+test("ruleAgent skips salary fields when the field currency differs from profile preferences", async () => {
+  const inrProfile = {
+    ...PROFILE,
+    preferences: { expected_ctc: 2200000, current_ctc: 1800000, currency: "INR" },
+    answers: [{ id: 7, question_pattern: "Desired Annual Pay", answer: "2200000" }],
+  };
+  const step = ruleAgent(inrProfile, null, { handoffOnly: true });
+  const res = await step(obs([
+    { ref: "0.1", role: "textbox", name: "Desired Annual Pay (in USD) *", required: true, value: "" },
+    { ref: "0.2", role: "textbox", name: "Expected Monthly Salary (INR)", required: false, value: "" },
+  ]));
+  assert.equal(res.status, "handoff");
+  assert.deepEqual(res.actions, []);
+});
+
+test("ruleAgent fills salary when currency matches and converts INR to LPA", async () => {
+  const inrProfile = {
+    ...PROFILE,
+    preferences: { expected_ctc: 2200000, currency: "INR" },
+  };
+  const step = ruleAgent(inrProfile, null, { handoffOnly: true });
+  const first = await step(obs([
+    { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "" },
+    { ref: "0.2", role: "textbox", name: "Desired Annual Pay (in INR)", required: true, value: "" },
+  ]));
+  assert.equal(first.status, "continue");
+  assert.deepEqual(first.actions.map((a) => [a.ref, a.text]), [["0.1", "22"]]);
+  const second = await step({
+    ...obs([
+      { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "22" },
+      { ref: "0.2", role: "textbox", name: "Desired Annual Pay (in INR)", required: true, value: "" },
+    ]),
+    results: [{ index: 0, ok: true, result: { verified: true, value_after: "22" } }],
+  });
+  assert.equal(second.status, "continue");
+  assert.deepEqual(second.actions.map((a) => [a.ref, a.text]), [["0.2", "2200000"]]);
+});

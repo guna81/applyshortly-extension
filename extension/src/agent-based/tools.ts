@@ -28,7 +28,7 @@ export const TOOL_CATALOG = [
   tool("fill_form", "Preferred for independent known answers: fill up to 25 fields top to bottom. Dropdowns use option text; choices use checked. Stop before dependent controls/navigation.", {
     fields: { type: "array", minItems: 1, maxItems: 25, items: { type: "object", properties: { ref: REF, text: TEXT, checked: { type: "boolean" } }, required: ["ref"], additionalProperties: false } },
   }, ["fields"]),
-  tool("options", "Read the exact choices of a dropdown without changing it.", { ref: REF }, ["ref"]),
+  tool("options", "Read the exact choices of a dropdown without changing it. For a long list (option_count) pass query, a word or two of the answer (e.g. a country name), to get only the matching choices.", { ref: REF, query: { type: "string", maxLength: 100 } }, ["ref"]),
   tool("review", "List every field with what it shows and the required ones still empty."),
   tool("web_fetch", "Read a public page the candidate typed in this chat.", { url: { type: "string", maxLength: 2000 } }, ["url"]),
   tool("read_console", "Read recent console errors and warnings of the page (read-only)."),

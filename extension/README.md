@@ -300,8 +300,14 @@ waiting for your answer, the toolbar icon shows a **!** on that tab. The panel h
 
 Answers already present when filling starts count toward completion and are checked against the site's validation. Rerunning preserves the source and review flags of answers filled in the current session.
 
-When you type an answer on the page, the panel notices and moves on to the next question. **–** or Esc shrinks the panel to a pill showing what's
-left. It stays minimised on later pages until you open it again.
+When you type an answer on the page, the panel notices and moves on to the next question. While the agent works, the
+panel stays compact (progress, Pause, Stop) and opens in full by itself only when your answers are
+needed: the agent asks a question, or required fields are still empty once it stops filling. Once
+you've answered and it carries on, it goes back to compact. Errors, a cancellable Auto apply
+countdown and "Not submitted" messages also open it. The size button switches between compact
+and full any time; **–** or Esc shrinks it to a small floating button, which opens again when a
+new question comes up. Drag the floating button (or the panel's header, or the "Start applying"
+button) to move it; the spot is remembered across pages.
 
 On the page, green fields are filled, amber means check it, and dashed red means it's your turn.
 Hover over a field to see why. Errors say what to do: a rejected key offers **Open settings**, an

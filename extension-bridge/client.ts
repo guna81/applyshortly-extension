@@ -48,6 +48,7 @@ export interface ExtensionProfile {
   location: string | null;
   links: Link[];
   summary: string | null;
+  cover_letter?: string | null;
   total_experience_years: number | null;
   skills: string[];
   experience: Record<string, unknown>[];
@@ -56,6 +57,7 @@ export interface ExtensionProfile {
   answers: ExtensionAnswer[];
   answers_total?: number;
   resume_url: string | null; // relative to the platform origin; needs the same API key
+  cover_letter_url?: string | null; // relative to the platform origin; needs the same API key
 }
 
 export interface ExtensionApplication {
@@ -390,6 +392,14 @@ export class JobHuntBridge {
       headers: { Authorization: `Bearer ${this.token}` },
     });
     if (!res.ok) throw new BridgeError(res.status, "No resume uploaded");
+    return res.blob();
+  }
+
+  async coverLetter(): Promise<Blob> {
+    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/api/extension/cover-letter`, {
+      headers: { Authorization: `Bearer ${this.token}` },
+    });
+    if (!res.ok) throw new BridgeError(res.status, "No cover letter uploaded");
     return res.blob();
   }
 

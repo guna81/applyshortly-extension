@@ -100,6 +100,10 @@
     return /resume|résumé|\bcv\b|curriculum/i.test(field.label) || fileFields.length === 1;
   }
 
+  function isCoverLetterInput(field) {
+    return /cover.?letter/i.test(field.label ?? "");
+  }
+
   /** Writes one answer into a field and returns its result row. */
   async function applyAnswer(field, answer) {
     if (!answer) {
@@ -181,7 +185,14 @@
       }
       if (field.kind === "file") {
         if (!F.isEmpty(field)) continue;
-        if (isResumeInput(field, fileFields) && state.resume) {
+        if (isCoverLetterInput(field) && state.coverLetter) {
+          try {
+            F.attachFile(field.el, state.coverLetter);
+            results.push({ field, status: "filled", value: state.coverLetter.name, source: "profile" });
+          } catch {
+            results.push({ field, status: "unresolved", reason: "Attach your cover letter yourself" });
+          }
+        } else if (isResumeInput(field, fileFields) && state.resume) {
           try {
             F.attachFile(field.el, state.resume);
             results.push({ field, status: "filled", value: state.resume.name, source: "profile" });
@@ -259,9 +270,9 @@
     return false;
   }
 
-  async function loadResume() {
+  async function loadFile(msg: Record<string, unknown>) {
     try {
-      const r: any = await send({ type: "resume" });
+      const r: any = await send(msg);
       if (!r) return null;
       const bytes = Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0));
       return new File([bytes], r.name, { type: r.type });
@@ -269,6 +280,9 @@
       return null;
     }
   }
+
+  const loadResume = () => loadFile({ type: "resume" });
+  const loadCoverLetter = (appId: any) => loadFile({ type: "coverLetter", appId });
 
   function merge(previous: any[], next: any[]) {
     // Keep earlier "filled" and "done" rows (their fields aren't empty, so a re-run skips them).
@@ -302,9 +316,13 @@
     try {
       if (!state || state.appId !== appId) {
         panel.busy("Loading your profile…");
-        const [ctx, resume]: [any, any] = await Promise.all([send({ type: "context", appId, page: { title: pageJob().title, company: pageJob().company } }), loadResume()]);
+        const [ctx, resume, coverLetter]: [any, any, any] = await Promise.all([
+          send({ type: "context", appId, page: { title: pageJob().title, company: pageJob().company } }),
+          loadResume(),
+          loadCoverLetter(appId),
+        ]);
         if (state) chat = newChat(); // another application; a fresh page keeps what the agent said
-        state = { appId: ctx.app?.id ?? appId, ctx, resume, results: [] };
+        state = { appId: ctx.app?.id ?? appId, ctx, resume, coverLetter, results: [] };
         if (!quiet) await report("opened");
       }
       if (!quiet && state.ctx.agentAvailable) { panel.idle(); return true; }
@@ -1091,18 +1109,21 @@
     void report("submission_attempted", { note: "final submit clicked; confirmation not yet detected" });
   }, true);
 
-  async function startAgent({ autoSubmit = false } = {}) {
-    if (agent) chat = newChat(); // a restart begins a clean conversation: the last run's steps and questions are not this one's
-    agent = { status: "starting", log: [], appId: state?.appId ?? null };
+  async function startAgent({ autoSubmit = false, keepChat = false } = {}) {
+    if (agent && !keepChat) chat = newChat(); // a restart begins a clean conversation: the last run's steps and questions are not this one's
+    agent = { status: "starting", log: [], appId: state?.appId ?? null, ...(keepChat && agent?.agent_engine ? { agent_engine: agent.agent_engine } : {}) };
     shownLog = [];
     panel.agent(true);
     try {
       await send({ type: "agentStart", appId: state?.appId ?? null, autoSubmit });
+      keepRunAlive();
+      return true;
     } catch (err: any) {
       agent = null;
       const e = P.friendlyError(err?.message, err?.status, state?.ctx?.baseUrl, err?.code);
       chat.lines.push({ role: "assistant", local: true, error: true, text: `I couldn't click through this form: ${e.detail || e.title} You can finish it on the page; I'll keep helping here.` });
       panel.agent(true);
+      return false;
     }
   }
 
@@ -1111,8 +1132,43 @@
     try {
       await send({ type: "agentControl", action, text });
     } catch (err: any) {
+      if (err?.code === "agent_not_running") return runLost(action, text);
       panel.toast(isInvalidated(err) ? RELOAD_TEXT : err?.message, { persist: true });
     }
+  }
+
+  /**
+   * The run is gone from the background (Chrome ended it after a long wait, or the browser or extension restarted).
+   * Stop and Pause just end it here; anything else picks up from the page as it is now, keeping the chat,
+   * and passes on what the user said.
+   */
+  async function runLost(action: string, text?: string) {
+    const previous = agent;
+    if (!previous) return;
+    if (action === "stop" || action === "pause") {
+      agent = { ...previous, status: "stopped", question: null, message: "Stopped. The form is yours to finish." };
+      return agentChanged(previous, agent);
+    }
+    chat.lines.push({ role: "assistant", local: true, text: "I lost my place, so I'm reading the form again." });
+    if (!(await startAgent({ keepChat: true }))) return;
+    const said = String(text ?? "").trim();
+    if (said) await send({ type: "agentControl", action: "message", text: said }).catch((err: any) => panel.toast(err?.message, { persist: true }));
+  }
+
+  // Chrome ends an idle extension background after ~30 s, and the run with it. Once the agent lets go of the tab
+  // (done, or waiting on the user), nothing else keeps it awake, so the page checks in while a run is open here.
+  const KEEP_ALIVE_MS = 20000;
+  let keepAliveTimer = null;
+  function keepRunAlive() {
+    if (keepAliveTimer) return;
+    keepAliveTimer = setInterval(() => {
+      if (!agent || ["failed", "stopped"].includes(agent.status) || !chrome.runtime?.id) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
+        return;
+      }
+      void send({ type: "agentStatus" }).catch(() => {});
+    }, KEEP_ALIVE_MS);
   }
 
   /** Drafts every open question with AI (the switch was just turned on), then says what it did. */
@@ -1178,6 +1234,7 @@
     if (msg?.type === "agentUpdate") {
       const previous = agent;
       agent = { ...msg, agent_engine: msg.agent_engine ?? previous?.agent_engine };
+      keepRunAlive();
       void agentChanged(previous, agent);
       sendResponse({ ok: true });
       return;
@@ -1215,6 +1272,7 @@
       handedOff = true;
       agent = await send({ type: "agentStatus" }).catch(() => null);
       if (!agent) return;
+      keepRunAlive();
       shownLog = (agent.log ?? []).map(String);
       await panel.restore({ show: true });
       await agentChanged(null, agent);

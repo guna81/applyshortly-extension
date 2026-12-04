@@ -90,7 +90,7 @@ test("ask_user stops the step with a question; the user's reply is the tool resu
   assert.equal(asked.question.kind, "question");
   assert.equal(asked.question.ref, "e1");
   const next = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { user_reply: "90000", resumed: undefined }));
-  assert.match(seen[1].look.results[0].content, /user answered.*90000/is);
+  assert.match(seen[1].look.results[0].content, /user (?:answered|replied).*90000/is);
   assert.equal(next.actions[0].text, "90000");
 });
 
@@ -932,4 +932,48 @@ test("sign_in_required hands the page to the user as a sign-in blocker, never re
   assert.match(plan.message, /one-time code/);
   await step(body(observation([el("e1", "textbox", "First name")], { observation_id: "obs-2" })));
   assert.match(seen[1].look.results[0].content, /Continue without answering|Look at the page again/i, "after Continue the model looks at the page again");
+});
+
+test("conversational user_reply while a question is pending does not lock the field so it can be asked again", async () => {
+  const { request } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Where can we see your work? Share a GitHub or demo link." })] },
+    { text: "The employer is asking for a link to a project or GitHub repo you built." },
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Where can we see your work? Share a GitHub or demo link." })] },
+  );
+  const step = make(request);
+  const obs = observation([el("e1", "textbox", "Where can we see your work?")]);
+  const first = await step(body(obs));
+  assert.equal(first.status, "ask_user");
+  const clarified = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { user_reply: "sorry what?" }));
+  assert.equal(clarified.status, "ask_user");
+  assert.equal(clarified.question.kind, "click");
+  const reasked = await step(body(observation(obs.elements, { observation_id: "obs-3" }), { user_message: "okay ask me again" }));
+  assert.equal(reasked.status, "ask_user");
+  assert.equal(reasked.question.kind, "question");
+  assert.equal(reasked.question.ref, "e1");
+});
+
+test("user_reply asking to edit a different field does not record an answer on the pending field", async () => {
+  const { request } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Would you like to add a Cover Letter?", actions: ["skip", "on_page"] })] },
+    { tool_calls: [call("type_text", { ref: "e2", text: "26000" })] },
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Would you like to add a Cover Letter?", actions: ["skip", "on_page"] })] },
+  );
+  const step = make(request);
+  const obs = observation([
+    el("e1", "file", "Cover Letter (File Upload)", { required: false }),
+    el("e2", "textbox", "Desired Annual Pay (in USD)", { value: "" }),
+  ]);
+  await step(body(obs));
+  const edited = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { user_reply: "set desired annual pay to 26000" }));
+  assert.equal(edited.status, "continue");
+  assert.deepEqual(edited.actions.map((a) => [a.type, a.ref, a.text]), [["type", "e2", "26000"]]);
+  const id = edited.actions[0].command_id ?? edited.actions[0].id;
+  const nextObs = observation([
+    el("e1", "file", "Cover Letter (File Upload)", { required: false }),
+    el("e2", "textbox", "Desired Annual Pay (in USD)", { value: "26000" }),
+  ], { observation_id: "obs-3" });
+  const reasked = await step(body(nextObs, { results: [{ index: 0, command_id: id, ok: true, result: { verified: true, value_after: "26000" } }] }));
+  assert.equal(reasked.status, "ask_user");
+  assert.equal(reasked.question.ref, "e1");
 });

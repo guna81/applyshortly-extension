@@ -200,3 +200,20 @@ test("the diagnostics buffer keeps only the latest fifty entries", () => {
   assert.equal(logs.length, 50);
   assert.equal(logs[0].text, "w30");
 });
+
+test("the agent's mouse and keys wait while the user holds the panel", async () => {
+  const sent = [];
+  const driver = new TabDriver(1, "", {});
+  driver.send = async (method, params) => { sent.push(params?.type ?? method); };
+  driver.setPointerHeld(true);
+  const click = driver.click(10, 20);
+  const typing = driver.insertText("hi");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(sent, [], "nothing is dispatched while the panel is held");
+  driver.setPointerHeld(false);
+  await Promise.all([click, typing]);
+  assert.deepEqual(sent.sort(), ["Input.insertText", "mouseMoved", "mousePressed", "mouseReleased"].sort());
+  await driver.hover(1, 1);
+  assert.equal(sent.length, 5, "no wait when nothing is held");
+  clearTimeout(driver.pointerTimer);
+});
