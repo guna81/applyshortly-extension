@@ -13,6 +13,7 @@ export function candidateContext(profile: Partial<ExtensionProfile> & Record<str
     date_of_birth: profile["date_of_birth"],
     links: profile.links,
     summary: profile.summary,
+    ...(profile.cover_letter ? { cover_letter: profile.cover_letter } : {}),
     skills: profile.skills,
     experience: profile.experience,
     education: profile.education,
@@ -20,5 +21,6 @@ export function candidateContext(profile: Partial<ExtensionProfile> & Record<str
     preferences: profile.preferences,
     answers: profile.answers,
     has_resume_file: Boolean(profile.resume_url),
+    has_cover_letter_file: Boolean(profile.cover_letter_url || profile.cover_letter),
   };
 }

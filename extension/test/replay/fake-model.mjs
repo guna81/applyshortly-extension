@@ -71,7 +71,7 @@ function remember(state, look) {
     if (!made) continue;
     const ref = made.arguments?.ref;
     if (made.name === "ask_user") {
-      const answered = /^The user answered: (".*")\. This answer is final/s.exec(result.content);
+      const answered = /^The user (?:answered|replied): ("(?:[^"\\]|\\.)*")\./s.exec(result.content);
       if (answered) { state.answers.set(ref, JSON.parse(answered[1])); state.answeredQuestions.push(norm(made.arguments?.question)); }
       else if (/will fill this themselves/.test(result.content)) state.skipped.add(ref);
     } else if (result.is_error && /refused|direct approval|not a text field|will not overwrite|human check|consent|use check|let ai answer|themselves|did not show the value/i.test(result.content)) {

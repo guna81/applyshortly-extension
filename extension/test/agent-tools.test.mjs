@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TOOL_CATALOG, clickAtRef, findElements } from '../src/agent-based/tools.js';
 
-test('tools.js: run_js is the only code tool, and nothing in the catalog can submit', () => {
-  // run_js (page script through the debugger) has its submit guard in TabDriver.evaluate.
-  assert.deepEqual(TOOL_CATALOG.filter((t) => /js|eval|submit/i.test(t.name)).map((t) => t.name), ['run_js']);
+test('tools.js: no tool runs model-written code, and nothing in the catalog can submit', () => {
+  // Chrome Web Store: every script the extension runs is packaged; the model only picks tools.
+  assert.deepEqual(TOOL_CATALOG.filter((t) => /js|eval|script|code|submit/i.test(t.name)).map((t) => t.name), []);
+  assert.equal(TOOL_CATALOG.some((t) => Object.keys(t.parameters?.properties ?? t.input_schema?.properties ?? {}).includes('code')), false);
 });
 
 test('tools.js: a screenshot point scales with the screenshot and must name exactly one control', () => {

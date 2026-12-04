@@ -196,13 +196,13 @@ export class JobHuntBridge {
     return this.request("/api/extension/profile");
   }
 
-  async resume(resumeUrl: string = "/api/extension/resume"): Promise<ResumeFile | null> {
-    const res = await fetch(`${this.baseUrl}${resumeUrl}`, {
+  private async fetchFile(url: string, fallbackName: string): Promise<ResumeFile | null> {
+    const res = await fetch(`${this.baseUrl}${url}`, {
       headers: { Authorization: `Bearer ${this.token}` },
     }).catch(() => null);
     if (!res?.ok) return null;
     const disposition = res.headers.get("Content-Disposition") ?? "";
-    const name = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i)?.[1] ?? "resume.pdf";
+    const name = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i)?.[1] ?? fallbackName;
     const buffer = new Uint8Array(await res.arrayBuffer());
     // Message passing only carries JSON, so the file travels to the content script as base64.
     let binary = "";
@@ -210,6 +210,14 @@ export class JobHuntBridge {
       binary += String.fromCharCode(...buffer.subarray(i, i + 0x8000));
     }
     return { name: decodeURIComponent(name), type: res.headers.get("Content-Type") ?? "application/pdf", base64: btoa(binary) };
+  }
+
+  async resume(resumeUrl: string = "/api/extension/resume"): Promise<ResumeFile | null> {
+    return this.fetchFile(resumeUrl, "resume.pdf");
+  }
+
+  async coverLetter(coverLetterUrl: string = "/api/extension/cover-letter"): Promise<ResumeFile | null> {
+    return this.fetchFile(coverLetterUrl, "cover_letter.pdf");
   }
 
   application(id: number): Promise<ExtensionApplication> {

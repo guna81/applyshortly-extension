@@ -575,9 +575,23 @@ function agentFiles(p: any, app: any) {
   const cache: any = {};
   return async (kind: string) => {
     if (kind === "cover_letter") {
-      if (!app?.cover_letter) return null;
       const stem = fileStem(p.full_name);
-      return { name: `${stem ? `${stem}_` : ""}Cover_Letter.txt`, type: "text/plain", base64: toBase64(app.cover_letter) };
+      if (app?.cover_letter) {
+        return { name: `${stem ? `${stem}_` : ""}Cover_Letter.txt`, type: "text/plain", base64: toBase64(app.cover_letter) };
+      }
+      if (p.cover_letter_url) {
+        cache.coverLetter ??= (await bridge()).coverLetter(p.cover_letter_url).then((r) => {
+          if (!r) return null;
+          const ext = /\.[a-z0-9]+$/i.exec(r.name)?.[0] ?? ".pdf";
+          return stem ? { ...r, name: `${stem}_Cover_Letter${ext}` } : r;
+        });
+        const uploaded = await cache.coverLetter;
+        if (uploaded) return uploaded;
+      }
+      if (p.cover_letter) {
+        return { name: `${stem ? `${stem}_` : ""}Cover_Letter.txt`, type: "text/plain", base64: toBase64(p.cover_letter) };
+      }
+      return null;
     }
     if (!p.resume_url) return null;
     cache.resume ??= (await bridge()).resume(p.resume_url).then((r) => {
@@ -727,7 +741,7 @@ async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, 
 
 function agentControl(tabId, action, text) {
   const agent = agents.get(tabId);
-  if (!agent) throw new Error("The agent isn't running in this tab.");
+  if (!agent) throw Object.assign(new Error("The agent isn't running in this tab."), { code: "agent_not_running" });
   if (action === "reply" || action === "message") {
     if (typeof text !== "string" || !text.trim() || text.length > 4000) throw new Error("Type an answer first.");
     if (action === "message") agent.message(text.trim());
@@ -885,6 +899,11 @@ const handlers = {
     if (typeof msg.minimized === "boolean") await chrome.storage.local.set({ panelMinimized: msg.minimized });
     return Boolean((await chrome.storage.local.get("panelMinimized")).panelMinimized);
   },
+  // The user is holding the mouse on the panel: the agent's own clicks and keys wait until they let go.
+  panelPointer: (msg: any, sender: any) => {
+    agents.get(sender.tab.id)?.driver?.setPointerHeld?.(msg.down === true);
+    return true;
+  },
   hello: (msg, sender) => hello(sender.tab.id, msg.url, msg.reloaded === true),
   webSession: async (msg, sender) => {
     if (new URL(sender.url).origin !== await platformOrigin()) throw new Error("Message not permitted.");
@@ -935,6 +954,11 @@ const handlers = {
   resume: async () => {
     const p = await profile();
     return p.resume_url ? (await bridge()).resume(p.resume_url) : null;
+  },
+  coverLetter: async (msg: any) => {
+    const p = await profile();
+    const app = msg?.appId != null ? await (await bridge()).application(msg.appId).catch(() => null) : null;
+    return agentFiles(p, app)("cover_letter");
   },
   report: async (msg, sender) => {
     if (msg.event.application_id == null) return null;
@@ -987,7 +1011,7 @@ const clip = (value: any, max: number) => (typeof value === "string" ? value.tri
 /** The page's job for drafting on an untracked page, trimmed to the API's limits; none without a title. */
 
 
-const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "report", "openOptions", "openProfile", "panelPreference", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "launcherProfile", "launcherHideSite", "launcherTurnOff"]);
+const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "report", "openOptions", "openProfile", "panelPreference", "panelPointer", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "launcherProfile", "launcherHideSite", "launcherTurnOff"]);
 
 async function dispatch(msg: any, sender: any) {
   await storageReady;

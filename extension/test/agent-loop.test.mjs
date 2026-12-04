@@ -1319,29 +1319,6 @@ test("a page step that never returns fails with a message instead of stalling th
   await assert.rejects(() => withDeadline(new Promise(() => {}), 30, "observing the page"), /Timed out after 0\.03 s observing the page|Timed out.*observing the page/);
 });
 
-test("run_js runs through the driver, its value comes back as the action's result, and an error fails it", async () => {
-  const driver = new GuardedDriver({ top: () => frameObs([{ ref: "1", role: "button", name: "Next" }], { document_id: "doc" }) });
-  const scripts = [];
-  driver.evaluate = async (code) => { scripts.push(code); return code.includes("bad") ? { error: "ReferenceError: bad is not defined" } : { value: "42" }; };
-  const bodies = [];
-  await new Agent({ tabId: 1, appId: null, driver, files: {}, notify: () => {}, report: async () => {}, agentAvailable: true,
-    step: async (req) => {
-      bodies.push(structuredClone(req));
-      const id = req.observation.observation_id;
-      return bodies.length === 1
-        ? { guarded_commands: true, session_id: "s", status: "continue", actions: [
-          { type: "run_js", code: "document.title.length", command_id: "j1", observation_id: id },
-          { type: "run_js", code: "bad()", command_id: "j2", observation_id: id }] }
-        : { guarded_commands: true, session_id: "s", status: "failed", actions: [] };
-    } }).run();
-  assert.deepEqual(scripts, ["document.title.length", "bad()"]);
-  assert.equal(bodies[1].results[0].ok, true);
-  assert.equal(bodies[1].results[0].result.value, "42");
-  assert.equal(bodies[1].results[1].ok, false);
-  assert.match(bodies[1].results[1].detail, /bad is not defined/);
-  assert.equal(driver.calls.some(([name]) => ["click", "submit"].includes(name)), false);
-});
-
 test("execute passes ruleMatch=true for rules_led selects and ruleMatch=false for model-driven selects", async () => {
   const seen = [];
   const makeDriver = () => {

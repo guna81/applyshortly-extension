@@ -31,7 +31,11 @@
       busy: null,
       error: null,
       toast: null,
+      // A run shows the compact panel (progress, Pause, Stop); the full panel opens on its own only
+      // when the user's answers are needed (see attention()). "–" shrinks it to the floating button.
       minimized: false,
+      compact: true,
+      attentionKey: null, // what last opened it, so the user closing it keeps it closed until something new needs them
       launcher: false,
       launcherMenu: false,
       confirmSubmit: false,
@@ -210,6 +214,10 @@
         padding: 6px 14px 6px 6px; border-radius: 99px; border: 1px solid var(--line); background: var(--bg); color: var(--fg);
         box-shadow: 0 8px 24px rgba(0,0,0,.18); cursor: pointer; font: inherit; font-weight: 600; }
       .pill.enter { animation: in .15s ease-out; }
+      .pill, .launcher { touch-action: none; user-select: none; }
+      .pill.dragging, .launcher.dragging, .launcher.dragging button { cursor: grabbing; }
+      .launcher-menu.below { bottom: auto; top: calc(100% + 8px); }
+      .launcher-menu.start { right: auto; left: 0; }
       .pill .mark { width: 26px; height: 26px; }
       .pill .badge { background: var(--badge-bad); color: #fff; border-radius: 99px; padding: 0 7px; font-size: 12px; }
       .pill .badge.ok { background: var(--badge-ok); }
@@ -379,11 +387,47 @@
         host = document.createElement("jobhunt-autofill-panel");
         root = host.attachShadow({ mode: "closed" });
         host.setAttribute("popover", "manual");
+        holdRendersWhilePressed();
         for (const [prop, value] of Object.entries(HOST_STYLE)) host.style.setProperty(prop, value, "important");
       }
       document.documentElement.append(host);
       watch();
       raise();
+    }
+
+    /**
+     * Agent updates re-render the panel several times a second while it fills. Replacing a button
+     * between the press and the release loses the click (and a drag), so redraws wait until the
+     * pointer is released; the click on the element under it fires first.
+     */
+    let pressed = false, renderHeld = false, pressTimer = null;
+    // After the user answers, how long the agent must work without a new question before the panel goes compact.
+    const COLLAPSE_AFTER_MS = 4000;
+    let collapseTimer = null;
+    // The agent clicks and types with the same mouse and keyboard as the user, so one of its clicks
+    // would end a drag of the panel: while the panel is held, the agent's input waits (see TabDriver).
+    let agentHeld = false;
+    const tellAgent = (down) => {
+      if (down === agentHeld || (down && !agentLive())) return;
+      agentHeld = down;
+      try { void chrome.runtime.sendMessage({ type: "panelPointer", down }).catch(() => {}); } catch { /* extension reloaded */ }
+    };
+    function holdRendersWhilePressed() {
+      root.addEventListener("pointerdown", () => {
+        pressed = true;
+        tellAgent(true);
+        clearTimeout(pressTimer);
+        pressTimer = setTimeout(release, 15000); // a lost pointerup never freezes the panel
+      }, true);
+      const release = () => {
+        if (!pressed) return;
+        pressed = false;
+        tellAgent(false);
+        clearTimeout(pressTimer);
+        if (renderHeld) setTimeout(() => { if (renderHeld && !pressed) render(); }, 0);
+      };
+      for (const type of ["pointerup", "pointercancel"]) root.addEventListener(type, release, true);
+      for (const type of ["pointerup", "pointercancel", "blur"]) addEventListener(type, release, true);
     }
 
     function focusField(field) {
@@ -415,7 +459,7 @@
     function setMinimized(value) {
       if (value) view.countdown?.cancel(); // never submit from a panel the user can't see
       view.minimized = value;
-      chrome.runtime.sendMessage({ type: "panelPreference", minimized: value }).catch(() => {});
+      try { void chrome.runtime.sendMessage({ type: "panelPreference", minimized: value }).catch(() => {}); } catch { /* not remembered */ }
       render();
       // Every caller is the user minimising or reopening: keep keyboard focus on what they act on.
       root.querySelector(value ? ".pill" : ".p")?.focus({ preventScroll: true });
@@ -424,42 +468,85 @@
     // Where the panel sits and how big it is are remembered across pages (the user's own layout).
     function setPref(name, value) {
       view[name] = value;
-      try { void chrome.storage.local.set({ [name === "dock" ? "panelDock" : "panelCompact"]: value }).catch(() => {}); } catch { /* not remembered */ }
+      // The size follows the run (compact while it works, full when answers are needed), so only the dock is remembered.
+      if (name === "dock") try { void chrome.storage.local.set({ panelDock: value }).catch(() => {}); } catch { /* not remembered */ }
       render();
       root.querySelector(`[data-act="${name}"]`)?.focus({ preventScroll: true });
     }
 
-    /** Where the user dragged the panel to (kept across re-renders until the page reloads). */
-    function applyPos(p) {
+    /**
+     * Where the user dragged the panel or its floating button to. Shared by the panel, the
+     * minimised button and the "Start applying" button, and remembered across pages.
+     * Pass the element already on screen as `ref` so a fresh copy is clamped to its real size.
+     */
+    function applyPos(box, ref = box) {
       if (!view.pos) return;
-      // Only the position changes: width and height stay what the panel's content and size rules give.
-      const w = p.offsetWidth, h = p.offsetHeight;
-      const left = Math.min(Math.max(0, view.pos.left), Math.max(0, innerWidth - w));
-      const top = Math.min(Math.max(0, view.pos.top), Math.max(0, innerHeight - h));
-      p.style.right = "auto"; p.style.bottom = "auto"; p.style.left = `${left}px`; p.style.top = `${top}px`;
+      // Only the position changes: width and height stay what the content and size rules give.
+      const w = ref.offsetWidth, h = ref.offsetHeight;
+      const left = Math.round(Math.min(Math.max(0, view.pos.left), Math.max(0, innerWidth - w)));
+      const top = Math.round(Math.min(Math.max(0, view.pos.top), Math.max(0, innerHeight - h)));
+      box.style.right = "auto"; box.style.bottom = "auto"; box.style.left = `${left}px`; box.style.top = `${top}px`;
     }
-    function makeDraggable(p, handle) {
+    /**
+     * Drag `box` by `handle`. With `fromButtons` (the floating buttons) a press only becomes a drag
+     * once the pointer moves a few pixels, and the click that ends a drag is swallowed.
+     */
+    function makeDraggable(box, handle, { fromButtons = false } = {}) {
       handle.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0 || e.target.closest("button")) return;
-        const box = p.getBoundingClientRect();
-        const dx = e.clientX - box.left, dy = e.clientY - box.top;
-        handle.setPointerCapture(e.pointerId);
-        handle.classList.add("dragging");
+        if (e.button !== 0) return;
+        if (!fromButtons && e.target.closest("button")) return;
+        if (e.target.closest(".launcher-menu")) return;
+        const start = box.getBoundingClientRect();
+        const dx = e.clientX - start.left, dy = e.clientY - start.top;
+        const sx = e.clientX, sy = e.clientY;
+        let dragging = false;
+        const begin = () => {
+          dragging = true;
+          try { handle.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+          box.classList.add("dragging");
+        };
         const move = (ev) => {
-          view.pos = { left: Math.min(Math.max(0, ev.clientX - dx), innerWidth - p.offsetWidth), top: Math.min(Math.max(0, ev.clientY - dy), innerHeight - p.offsetHeight) };
-          applyPos(p);
+          if (!dragging) {
+            if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+            begin();
+          }
+          view.pos = { left: Math.min(Math.max(0, ev.clientX - dx), innerWidth - box.offsetWidth), top: Math.min(Math.max(0, ev.clientY - dy), innerHeight - box.offsetHeight) };
+          applyPos(box);
         };
         const up = () => {
-          handle.classList.remove("dragging");
           handle.removeEventListener("pointermove", move);
           handle.removeEventListener("pointerup", up);
           handle.removeEventListener("pointercancel", up);
+          if (!dragging) return;
+          box.classList.remove("dragging");
+          try { void chrome.storage.local.set({ panelPos: view.pos }).catch(() => {}); } catch { /* not remembered */ }
+          if (!fromButtons) return;
+          // The release after a drag is not a click on the button under it.
+          const swallow = (ev) => { ev.stopImmediatePropagation(); ev.preventDefault(); };
+          handle.addEventListener("click", swallow, { capture: true, once: true });
+          setTimeout(() => handle.removeEventListener("click", swallow, { capture: true }), 0);
         };
         handle.addEventListener("pointermove", move);
         handle.addEventListener("pointerup", up);
         handle.addEventListener("pointercancel", up);
-        e.preventDefault();
+        if (!fromButtons) { begin(); e.preventDefault(); }
       });
+    }
+    /** After a render, keep whatever floats inside the window at its real size. */
+    function clampMounted() {
+      const live = root.querySelector(".p, .pill, .launcher");
+      if (live && view.pos) applyPos(live);
+    }
+
+    /**
+     * What, if anything, needs the user's answers now: the agent asking a question, or required
+     * fields still empty once nothing is filling the form. Only these open the panel on their own.
+     */
+    function attention() {
+      const a = ctl.agent;
+      if (a?.status === "waiting") return `waiting:${a.question?.kind ?? ""}:${a.question?.text ?? a.question?.label ?? ""}`;
+      if (agentBusy() || ctl.submittedReported || !ctl.state?.ctx || view.busy) return null;
+      return P.missingRequired(ctl.state.results ?? [], ctl.state.readiness ?? a?.readiness).count ? "missing" : null;
     }
 
     function header(title, subtitle) {
@@ -653,6 +740,8 @@
 
     function render() {
       ensure();
+      if (pressed) { renderHeld = true; return; }
+      renderHeld = false;
       // Re-rendering replaces the panel; keep the chat box focused while the user is typing.
       const focused = root.activeElement;
       const typingIn = ["composer-input", "note-input"].find((name) => focused?.classList?.contains(name));
@@ -673,8 +762,22 @@
 
       const wrap = el("div", { class: "wrap", "data-theme": view.theme === "light" || view.theme === "dark" ? view.theme : null });
 
+      const needs = attention();
+      if (needs) clearTimeout(collapseTimer);
+      if (needs && needs !== view.attentionKey) Object.assign(view, { minimized: false, compact: false });
+      else if (!needs && view.attentionKey && agentBusy()) {
+        // Answered: back to the progress view, but only once the agent has worked a few seconds without
+        // asking again, so answering one question and getting the next doesn't flash the panel shut and open.
+        clearTimeout(collapseTimer);
+        collapseTimer = setTimeout(() => {
+          if (!view.compact && !attention() && agentBusy()) { view.compact = true; render(); }
+        }, COLLAPSE_AFTER_MS);
+      }
+      view.attentionKey = needs;
+
       if (view.launcher && !view.busy && !view.error && !ctl.state?.ctx && !ctl.submittedReported && !ctl.agent) {
-        wrap.append(el("div", {
+        const shown = root.querySelector(".launcher");
+        const launcher = el("div", {
           class: root.querySelector(".launcher") ? "launcher" : "launcher enter",
           role: "region",
           "aria-label": "ApplyShortly form detected",
@@ -701,7 +804,7 @@
             "aria-label": "Dismiss ApplyShortly button",
             onclick: () => { view.launcher = false; view.launcherMenu = false; host?.remove(); ctl.dismissLauncher?.(); },
           }, "×"),
-          view.launcherMenu ? el("div", { class: "launcher-menu", role: "menu" },
+          view.launcherMenu ? el("div", { class: `launcher-menu${view.pos && view.pos.top < 160 ? " below" : ""}${view.pos && view.pos.left < 60 ? " start" : ""}`, role: "menu" },
             el("button", {
               class: "launcher-hide-site", type: "button", role: "menuitem",
               onclick: () => { view.launcher = false; view.launcherMenu = false; host?.remove(); ctl.hideLauncher?.("site"); },
@@ -712,20 +815,29 @@
             }, "Turn off the floating button"),
             el("small", {}, "Turn it back on in the extension's settings."),
           ) : null,
-        ));
+        );
+        applyPos(launcher, shown ?? launcher);
+        makeDraggable(launcher, launcher, { fromButtons: true });
+        wrap.append(launcher);
         mount(wrap);
+        clampMounted();
         return;
       }
 
       if (view.minimized) {
         const badge = ctl.submittedReported ? "Submitted ✓" : summary.todo ? `${summary.todo} to do` : "All set";
-        wrap.append(el("button", {
-          class: `${root.querySelector(".pill") ? "pill" : "pill enter"}${view.dock === "left" ? " left" : ""}`, type: "button", title: "Open ApplyShortly autofill",
+        const shown = root.querySelector(".pill");
+        const pill = el("button", {
+          class: `${shown ? "pill" : "pill enter"}${view.dock === "left" ? " left" : ""}`, type: "button", title: "Open ApplyShortly autofill (drag to move)",
           onclick: () => setMinimized(false),
         }, el("span", { class: "mark", "aria-hidden": "true" }), "ApplyShortly",
-          view.busy ? el("span", { class: "spin" })
-            : el("span", { class: `badge ${summary.todo ? "" : "ok"}` }, badge)));
+          view.busy || agentBusy() ? el("span", { class: "spin" })
+            : el("span", { class: `badge ${summary.todo ? "" : "ok"}` }, badge));
+        applyPos(pill, shown ?? pill);
+        makeDraggable(pill, pill, { fromButtons: true });
+        wrap.append(pill);
         mount(wrap);
+        clampMounted();
         return;
       }
 
@@ -739,7 +851,7 @@
       });
       const head = header(title, subtitle);
       p.append(head);
-      applyPos(p);
+      applyPos(p, root.querySelector(".p") ?? p);
       makeDraggable(p, head);
       if (ctl.agent) {
         if (ctl.agent.filling_notice) p.append(el("div", { class: "sub", role: "status" }, ctl.agent.filling_notice));
@@ -835,9 +947,11 @@
 
       wrap.append(p);
       mount(wrap);
+      clampMounted();
       refocus();
     }
 
+    const validPos = (pos) => Boolean(pos) && Number.isFinite(pos.left) && Number.isFinite(pos.top);
     let retryAppId = null;
     return {
       render,
@@ -848,14 +962,16 @@
         launcherToken++;
         view.busy = null;
         view.launcher = false;
+        view.minimized = false; // nothing can go on until the user sees why
         view.error = P.friendlyError(err.message, err.status, ctl.state?.ctx?.baseUrl, err.code);
         render();
       },
       async showLauncher() {
         const token = ++launcherToken;
         try {
-          const saved = await chrome.storage.local.get("theme");
+          const saved = await chrome.storage.local.get(["theme", "panelPos"]);
           if (saved?.theme) view.theme = saved.theme;
+          if (validPos(saved?.panelPos)) view.pos = saved.panelPos;
         } catch { /* keep system theme */ }
         if (token !== launcherToken) return;
         if (view.busy || view.error || ctl.state?.ctx || ctl.submittedReported || ctl.agent) return;
@@ -870,11 +986,11 @@
         if (!ctl.state?.ctx && !ctl.agent && !view.busy && !view.error) host?.remove();
       },
       setRetry(appId) { retryAppId = appId; },
-      /** Shows the agent's latest update. */
+      /** Shows the agent's latest update. The panel opens by itself only when the agent needs answers. */
       agent(show) {
         launcherToken++;
         view.launcher = false;
-        if (show) Object.assign(view, { minimized: false, busy: null, error: null });
+        if (show) Object.assign(view, { busy: null, error: null });
         render();
       },
       /** Shows the panel with a message, e.g. why Auto apply didn't submit. */
@@ -909,11 +1025,11 @@
       focus: focusField,
       countdownLeft() { return view.countdown?.left ?? null; },
       cancelCountdown() { view.countdown?.cancel(); },
-      async restore({ show = false } = {}) {
+      async restore({ show = false }: { show?: boolean } = {}) {
         try {
-          const saved = await chrome.storage.local.get(["panelDock", "panelCompact", "theme", "autoApply", "aiDrafts", "fillOptional"]);
+          const saved = await chrome.storage.local.get(["panelDock", "panelPos", "theme", "autoApply", "aiDrafts", "fillOptional"]);
+          if (validPos(saved.panelPos)) view.pos = saved.panelPos;
           view.dock = "right"; // the left/right button was removed; the panel is dragged instead
-          view.compact = saved.panelCompact === true;
           view.theme = saved.theme;
           view.autoApply = saved.autoApply === true;
           view.aiDrafts = saved.aiDrafts !== false;
@@ -932,8 +1048,12 @@
         } catch { /* no storage: right side, full size, the page's colour scheme */ }
         launcherToken++;
         view.launcher = false;
-        if (show) view.minimized = false;
-        else view.minimized = Boolean((await chrome.runtime.sendMessage({ type: "panelPreference" }).catch(() => ({}))).data);
+        // A new run starts as the compact panel, or as the floating button if the user shrank it to that.
+        if (!host?.isConnected || !root?.querySelector(".p")) {
+          view.compact = true;
+          view.attentionKey = null;
+          view.minimized = !show && Boolean((await chrome.runtime.sendMessage({ type: "panelPreference" }).catch(() => ({})))?.data);
+        }
       },
     };
   }

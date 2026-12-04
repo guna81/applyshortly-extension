@@ -1,7 +1,7 @@
 # ApplyShortly Form Assistant privacy disclosure
 
 For the hosted service, see the published [Privacy](https://applyshortly.com/privacy) and
-[Terms](https://applyshortly.com/terms). This disclosure covers extension version 0.4.3.
+[Terms](https://applyshortly.com/terms). This disclosure covers extension version 0.4.4.
 
 ## Scope and contact
 

@@ -201,27 +201,19 @@ test("the diagnostics buffer keeps only the latest fifty entries", () => {
   assert.equal(logs[0].text, "w30");
 });
 
-test("run_js evaluates in the page through the debugger, with form submission blocked first", async () => {
-  const calls = [];
-  const api = { debugger: { sendCommand: async (_target, method, params) => {
-    calls.push({ method, params });
-    if (method === "Runtime.evaluate" && params.expression === "1 + 2") return { result: { type: "number", value: 3 } };
-    if (method === "Runtime.evaluate" && params.expression === "boom()") return { exceptionDetails: { text: "Uncaught", exception: { description: "ReferenceError: boom is not defined" } } };
-    if (method === "Runtime.evaluate" && params.expression === "({a: 1})") return { result: { type: "object", value: { a: 1 } } };
-    return {};
-  } } };
-  const driver = new TabDriver(1, "", api);
-  assert.deepEqual(await driver.evaluate("1 + 2"), { value: "3" });
-  const guard = calls.find((c) => c.method === "Runtime.evaluate" && /submit/.test(c.params.expression));
-  assert.ok(guard, "the submit guard is installed before the script runs");
-  assert.ok(calls.indexOf(guard) < calls.findIndex((c) => c.params?.expression === "1 + 2"));
-  assert.equal(calls.find((c) => c.params?.expression === "1 + 2").params.awaitPromise, true);
-  assert.deepEqual(await driver.evaluate("({a: 1})"), { value: '{"a":1}' });
-  assert.match((await driver.evaluate("boom()")).error, /boom is not defined/);
-});
-
-test("run_js results are capped so a huge return value cannot flood the model's history", async () => {
-  const api = { debugger: { sendCommand: async (_t, method, params) => (params?.expression === "big" ? { result: { type: "string", value: "y".repeat(20000) } } : {}) } };
-  const out = await new TabDriver(1, "", api).evaluate("big");
-  assert.ok(out.value.length <= 4100);
+test("the agent's mouse and keys wait while the user holds the panel", async () => {
+  const sent = [];
+  const driver = new TabDriver(1, "", {});
+  driver.send = async (method, params) => { sent.push(params?.type ?? method); };
+  driver.setPointerHeld(true);
+  const click = driver.click(10, 20);
+  const typing = driver.insertText("hi");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(sent, [], "nothing is dispatched while the panel is held");
+  driver.setPointerHeld(false);
+  await Promise.all([click, typing]);
+  assert.deepEqual(sent.sort(), ["Input.insertText", "mouseMoved", "mousePressed", "mouseReleased"].sort());
+  await driver.hover(1, 1);
+  assert.equal(sent.length, 5, "no wait when nothing is held");
+  clearTimeout(driver.pointerTimer);
 });

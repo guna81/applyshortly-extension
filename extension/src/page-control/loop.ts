@@ -144,7 +144,7 @@ export function explain(error) {
     return "ApplyShortly doesn't have the form agent yet. Use the assistant chat for now; the agent works once ApplyShortly is updated.";
   }
   if (error?.status === 410) return "This agent session ended. Run the agent again.";
-  if (error?.status === 401 || error?.status === 403) return "ApplyShortly didn't accept the API key. Sign in again from settings.";
+  if (error?.status === 401 || error?.status === 403) return "You're not signed in to ApplyShortly. Open settings and sign in again.";
   return error?.message || String(error);
 }
 
@@ -1103,10 +1103,6 @@ export class Agent {
               outcome = await withDeadline(this.runner.compound(action.type, { fields: action.fields, ref: action.ref }, { observationId: action.observation_id, commandId: action.command_id }), STEP_DEADLINE_MS, `doing ${action.label || action.type}`);
             } else if (action.type === "wait") {
               await execute(this.driver, refs, frames, action, this.files);
-            } else if (action.type === "run_js") {
-              // The model's own script, run in the page through the debugger. Forms cannot be submitted from it (see TabDriver.evaluate).
-              outcome = await withDeadline(this.driver.evaluate(String(action.code ?? "")), STEP_DEADLINE_MS, "running a page script");
-              if (outcome?.error) throw new Error(outcome.error);
             } else {
               // Same document, same control (not edited by the user, not replaced), not a password.
               await this.runner.guard(action);
@@ -1115,7 +1111,7 @@ export class Agent {
             }
 
             if (outcome && typeof outcome === "object" && outcome.via === "activateOption") this.recovered("activate_option", action.label);
-            const shown = action.type === "run_js" ? { value: outcome?.value } : this.verifiedCommands && outcome && typeof outcome === "object"
+            const shown = this.verifiedCommands && outcome && typeof outcome === "object"
               ? ["fill_form", "options", "review"].includes(action.type) ? outcome : CommandRunner.shape(action, outcome) : null;
             const pausePicker = Boolean(shown?.picker_open || shown?.search_pending);
             const failed = (!pausePicker && shown?.verified === false && !shown?.changed) || (action.type === "fill_form" && shown && shown.done < shown.requested_count);

@@ -388,3 +388,17 @@ test("scanFields: button-choice pairs, switches and sliders are fields the revie
   assert.deepEqual(missing.map((m) => m.name), ["Need sponsorship?", "Open to relocation"]);
   assert.equal(fields[1].value, "Yes");
 });
+
+test("options with a query returns only the matching entries of a long list", async () => {
+  const many = Array.from({ length: 240 }, (_, i) => `Country ${i}`).concat(["India (+91)", "United States (+1)"]);
+  const driver = makeDriver({ names: ["Country code"], extra: { "Country code": { role: "select", options: many } } });
+  const runner = await read(driver);
+  const ref = refsOf(runner)["Country code"];
+  const all = await runner.options({ ref });
+  assert.equal(all.count, 242);
+  assert.equal(all.options.length, 100);
+  const found = await runner.options({ ref, query: "india" });
+  assert.deepEqual(found.options, ["India (+91)"]);
+  assert.equal(found.matches, 1);
+  assert.deepEqual((await runner.options({ ref, query: "United States" })).options, ["United States (+1)"]);
+});

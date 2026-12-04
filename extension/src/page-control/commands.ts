@@ -382,7 +382,14 @@ export class CommandRunner {
       await new Promise((resolve) => setTimeout(resolve, 400));
       choices = await questionChoices(this.driver, o.refs, o.frames, this.comboView(), { ref: action.ref });
     }
-    return { type: "options", ref: action.ref, name: element.name, count: choices.length, options: choices.slice(0, 100) };
+    // A long list (a country picker has ~240 entries) is searched by words: only the entries holding every word come back.
+    const words = String(action.query ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+    const matched = words.length ? choices.filter((c) => words.every((w) => String(c).toLowerCase().includes(w))) : choices;
+    return {
+      type: "options", ref: action.ref, name: element.name, count: choices.length,
+      ...(words.length ? { query: words.join(" "), matches: matched.length } : {}),
+      options: matched.slice(0, 100),
+    };
   }
 
   /**
