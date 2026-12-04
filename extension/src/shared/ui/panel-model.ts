@@ -540,8 +540,154 @@
       .slice(-MAX_TURNS);
   }
 
+  const SITE_SUFFIX_RE = /\s+(?:\||–|—|-)\s+(?:indeed(?:\.[a-z.]+)?|linkedin|glassdoor(?:\.[a-z.]+)?|naukri(?:\.[a-z.]+)?|monster(?:\.[a-z.]+)?|ziprecruiter|workday|greenhouse|lever|ashby|smartrecruiters|icims|workable|breezy|bamboohr|jobvite|taleo|careers?|jobs?)\s*$/i;
+
+  const GENERIC_TITLE_EXACT = new Set([
+    "application", "job application", "apply", "apply now", "careers", "career", "job", "jobs",
+    "job details", "job detail", "job description", "open positions", "join us", "job opening",
+    "home", "indeed apply", "easy apply", "questions", "screener questions", "employer questions",
+    "additional questions", "review", "resume", "contact info", "contact information",
+    "personal information", "personal details", "work experience", "experience", "education",
+  ]);
+
+  const GENERIC_TITLE_PATTERNS = [
+    /^answer\b.*\b(question|screener)/i,
+    /^(add|upload|attach|select|choose)\b.*\b(resume|résumé|cv|cover letter|document)/i,
+    /^(please\s+)?(review|submit|confirm|verify)\b.*\b(application|your\s+details|your\s+info)/i,
+    /^(contact|personal|applicant|candidate)\s+(info|information|details)\b/i,
+    /^(highlight|add|enter|provide|tell\s+us\s+about)\b.*\b(experience|qualification|work\s+history|education|background)/i,
+    /^(voluntary|self[- ]identification|equal\s+(?:employment\s+)?opportunity|demographic|eeo|diversity)\b/i,
+    /^(additional|employer|screening|screener|application)\s+(questions?|information|details|documents?)\b/i,
+    /^(my\s+)?(application|job\s+application|apply\s+now|apply\s+for\s+this\s+job)\b/i,
+    /^step\s+\d+(\s+of\s+\d+)?\b/i,
+    /^questions?\s+from\s+(the\s+)?employer\b/i,
+  ];
+
+  const JOB_TITLE_SELECTORS = [
+    '[data-testid*="job-title" i]',
+    '[data-testid*="jobtitle" i]',
+    '[class*="JobHeader-title" i]',
+    '[class*="job-header-title" i]',
+    '[class*="jobHeader" i] [class*="title" i]',
+    '[class*="job-header" i] [class*="title" i]',
+    '[class*="jobTitle" i]',
+    '[class*="job-title" i]',
+    '[class*="job_title" i]',
+    '[id*="jobTitle" i]',
+    '[id*="job-title" i]',
+    '[data-testid*="job-header" i] h1',
+    '[data-testid*="job-header" i] h2',
+    '[data-testid*="job-header" i] h3',
+    '[class*="jobHeader" i] h1',
+    '[class*="jobHeader" i] h2',
+    '[class*="jobHeader" i] h3',
+    '[class*="job-header" i] h1',
+    '[class*="job-header" i] h2',
+    '[class*="posting-headline" i] h1',
+    '[class*="posting-headline" i] h2',
+  ];
+
+  const COMPANY_SELECTORS = [
+    '[data-testid*="company-name" i]',
+    '[data-testid*="companyName" i]',
+    '[class*="JobHeader-company" i]',
+    '[class*="job-header-company" i]',
+    '[class*="jobHeader" i] [class*="company" i]',
+    '[class*="job-header" i] [class*="company" i]',
+    '[class*="companyName" i]',
+    '[class*="company-name" i]',
+  ];
+
+  const cleanText = (s: any) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+  /** True when a page title is a generic application/wizard step instead of a job role. */
+  function isGenericJobTitle(raw: string): boolean {
+    const core = cleanText(raw).replace(SITE_SUFFIX_RE, "").trim();
+    if (!core) return true;
+    const lower = core.toLowerCase();
+    if (GENERIC_TITLE_EXACT.has(lower)) return true;
+    return GENERIC_TITLE_PATTERNS.some((re) => re.test(core));
+  }
+
+  function jsonLdJob(doc: any): { title: string; company: string } {
+    const scripts = doc.querySelectorAll?.('script[type="application/ld+json"]') ?? [];
+    const visit = (node: any): { title: string; company: string } | null => {
+      if (!node || typeof node !== "object") return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = visit(item);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
+      if (types.some((t: any) => String(t ?? "").toLowerCase() === "jobposting")) {
+        const title = cleanText(node.title);
+        const org = node.hiringOrganization;
+        const company = cleanText(typeof org === "string" ? org : org?.name);
+        if (title || company) return { title, company };
+      }
+      if (Array.isArray(node["@graph"])) return visit(node["@graph"]);
+      return null;
+    };
+    for (const s of scripts) {
+      try {
+        const hit = visit(JSON.parse(s.textContent ?? ""));
+        if (hit) return hit;
+      } catch { /* ignore malformed JSON-LD */ }
+    }
+    return { title: "", company: "" };
+  }
+
+  /**
+   * Best-effort job title and company from the current document. Keeps non-generic document.title
+   * as-is, and falls back to JobPosting JSON-LD, job-header elements, meta tags, and headings
+   * when document.title is a wizard step (e.g. "Answer Screener Questions from the employer").
+   */
+  function extractPageJob(doc: any): { title: string; company: string; description: string } {
+    if (!doc) return { title: "", company: "", description: "" };
+    const meta = (name: string) => cleanText(doc.querySelector?.(`meta[property="${name}"], meta[name="${name}"]`)?.getAttribute?.("content"));
+    const firstUsable = (selectors: string[], ok: (t: string) => boolean): string => {
+      for (const sel of selectors) {
+        let nodes: any[] = [];
+        try { nodes = Array.from(doc.querySelectorAll?.(sel) ?? []); } catch { continue; }
+        for (const el of nodes) {
+          const text = cleanText(el?.textContent);
+          if (text.length >= 2 && text.length <= 200 && ok(text)) return text;
+        }
+      }
+      return "";
+    };
+
+    const ld = jsonLdJob(doc);
+    const docTitle = cleanText(doc.title);
+    const ogTitle = meta("og:title") || meta("twitter:title");
+
+    let title = "";
+    if (docTitle && !isGenericJobTitle(docTitle)) {
+      title = docTitle;
+    } else {
+      title = (ld.title && !isGenericJobTitle(ld.title) ? ld.title : "")
+        || firstUsable(JOB_TITLE_SELECTORS, (t) => !isGenericJobTitle(t))
+        || (ogTitle && !isGenericJobTitle(ogTitle) ? ogTitle : "")
+        || firstUsable(["aside h1", "aside h2", "aside h3", "header h1", "header h2", "h1", "h2"], (t) => !isGenericJobTitle(t))
+        || docTitle
+        || ogTitle
+        || firstUsable(["h1"], () => true);
+    }
+
+    const company = (ld.company
+      || firstUsable(COMPANY_SELECTORS, (t) => t.length >= 2 && t.length <= 120)
+      || meta("og:site_name")).slice(0, 200);
+
+    const text = doc.body?.innerText ?? doc.body?.textContent ?? "";
+    const description = String(text).replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim().slice(0, 6000);
+    return { title: title.slice(0, 300), company, description };
+  }
+
   (globalThis as any).JobHuntPanel = {
     summarize, autoApplyBlockers, missingRequired, readinessNote, loginWall, looksLikeApplicationForm, friendlyError, sourceLabel, assistantFields, assistantGreeting, chatHistory,
+    isGenericJobTitle, extractPageJob,
     groundedDraft, nextPrompt, promptTarget, directAnswer, openQuestions, draftable, isDraftRequest, isPlainAnswer, isNavigateRequest, navigationNeeded, handoffText, formatCredits, agentAsk, ON_PAGE_REPLY, CONTINUE_REPLY, LOCAL_REPLIES, DRAFT_REPLY, SKIP_REPLY, AGREE_REPLY, SHOW_REPLY, DONE_REPLY,
   };
 })();

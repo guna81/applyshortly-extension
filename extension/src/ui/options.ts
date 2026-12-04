@@ -128,7 +128,7 @@ async function load() {
   $("autoApply").checked = s.autoApply === true;
   $("fillOptional").checked = s.fillOptional !== false;
   $("aiDrafts").checked = Boolean(s.aiDrafts);
-  $("saveLearnedAnswers").checked = s.saveLearnedAnswers === true;
+  $("saveLearnedAnswers").checked = s.saveLearnedAnswers !== false;
   $("autopilotWindows").checked = s.autopilotWindows !== false;
   $("version").textContent = chrome.runtime.getManifest().version;
   try {

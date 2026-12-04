@@ -78,6 +78,38 @@
       const withBranch = /branch|major|stream|speciali[sz]ation|discipline/.test(l) && edu.field_of_study;
       return sure(withBranch ? `${edu.institution} – ${edu.field_of_study}` : edu.institution);
     }
+    const langs = (profile.languages ?? []).filter((x: any) => String(x?.language ?? "").trim());
+    if (langs.length > 0 && !/\b(?:programming|coding|scripting)\s+languages?\b/.test(l)) {
+      for (const item of langs) {
+        const name = String(item.language).trim();
+        const prof = String(item.proficiency ?? "").trim();
+        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (!new RegExp(`\\b${escaped}\\b`, "i").test(label)) continue;
+        if (/\b(?:are\s+you\s+)?fluent\s+in\b/.test(l)) {
+          if (prof && /^(?:native|fluent|full professional|professional working)/i.test(prof)) {
+            return sure(`Yes (${prof})`);
+          }
+          return null;
+        }
+        if (/\b(?:do|can)\s+you\s+speak\b/.test(l)) {
+          return sure(prof ? `Yes (${prof})` : "Yes");
+        }
+        if (/\b(?:proficiency|fluency|level|command|competency|skill\s+level|how\s+well)\b/.test(l)) {
+          return prof ? sure(prof) : null;
+        }
+      }
+      if (/\b(?:spoken|known)\s+languages?\b|\blanguages?\s+(?:you\s+)?(?:speak|know|spoken)\b|\bwhat\s+languages?\b|^\s*languages?\s*(?:\([^)]*\))?\W*$/.test(l)) {
+        return sure(
+          langs
+            .map((x: any) => {
+              const name = String(x.language).trim();
+              const prof = String(x.proficiency ?? "").trim();
+              return prof ? `${name} (${prof})` : name;
+            })
+            .join(", ")
+        );
+      }
+    }
     if (/cover letter/.test(l)) return check(app?.cover_letter || profile.cover_letter);
     if (/(professional )?summary|about yourself|tell us about you|introduce yourself/.test(l)) {
       return check(app?.tailored_summary || profile.summary);

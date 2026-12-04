@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
+import { JSDOM } from "jsdom";
 
 const ctx = vm.createContext({});
 vm.runInContext(readFileSync(new URL("../src/shared/ui/panel-model.js", import.meta.url), "utf8"), ctx);
@@ -456,4 +457,53 @@ test("looksLikeApplicationForm needs a job signal, keeps real questions and read
     title: "Inbox (12) - user@gmail.com - Gmail",
     pageHeading: "Application key has been created",
   }), false, "inbox checkbox list with hidden file input is not a job application");
+});
+
+test("isGenericJobTitle identifies wizard step titles and keeps real job titles", () => {
+  assert.equal(P.isGenericJobTitle("Answer Screener Questions from the employer | Indeed.co.uk"), true);
+  assert.equal(P.isGenericJobTitle("Add a resume for the employer | Indeed.co.uk"), true);
+  assert.equal(P.isGenericJobTitle("Please review your application | Indeed.com"), true);
+  assert.equal(P.isGenericJobTitle("Contact information | Workday"), true);
+  assert.equal(P.isGenericJobTitle("Step 2 of 4"), true);
+  assert.equal(P.isGenericJobTitle("Agentic AI Developer | RecruitBots AI | LinkedIn"), false);
+  assert.equal(P.isGenericJobTitle("RAG and LLM Systems Engineer, Enterprise AI | Technology Careers at Qfyre TechLabs"), false);
+  assert.equal(P.isGenericJobTitle("Senior AI Engineer"), false);
+});
+
+test("extractPageJob pulls real title and company when document.title is a wizard step", () => {
+  const indeedDom = new JSDOM(`<!doctype html><html>
+    <head><title>Answer Screener Questions from the employer | Indeed.co.uk</title></head>
+    <body>
+      <header class="ia-JobHeader">
+        <span class="ia-JobHeader-title">Senior AI Engineer</span>
+        <span class="ia-JobHeader-company">Acme Labs</span>
+      </header>
+      <main><h1>Answer questions from the employer</h1><form><input name="q1"></form></main>
+    </body></html>`);
+  const indeedJob = P.extractPageJob(indeedDom.window.document);
+  assert.equal(indeedJob.title, "Senior AI Engineer");
+  assert.equal(indeedJob.company, "Acme Labs");
+
+  const ldDom = new JSDOM(`<!doctype html><html>
+    <head>
+      <title>Apply | Greenhouse</title>
+      <script type="application/ld+json">{"@type":"JobPosting","title":"Staff ML Engineer","hiringOrganization":{"@type":"Organization","name":"Vector Co"}}</script>
+    </head>
+    <body><h1>Apply for this job</h1></body></html>`);
+  const ldJob = P.extractPageJob(ldDom.window.document);
+  assert.equal(ldJob.title, "Staff ML Engineer");
+  assert.equal(ldJob.company, "Vector Co");
+
+  const asideDom = new JSDOM(`<!doctype html><html>
+    <head><title>Answer Screener Questions from the employer | Indeed.co.uk</title></head>
+    <body>
+      <aside><h2>Principal Backend Engineer</h2></aside>
+      <main><h1>Answer Screener Questions from the employer</h1></main>
+    </body></html>`);
+  assert.equal(P.extractPageJob(asideDom.window.document).title, "Principal Backend Engineer");
+
+  const linkedinDom = new JSDOM(`<!doctype html><html>
+    <head><title>Agentic AI Developer | RecruitBots AI | LinkedIn</title></head>
+    <body><h1>Agentic AI Developer</h1></body></html>`);
+  assert.equal(P.extractPageJob(linkedinDom.window.document).title, "Agentic AI Developer | RecruitBots AI | LinkedIn");
 });

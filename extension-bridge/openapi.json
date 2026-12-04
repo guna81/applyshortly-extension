@@ -2573,6 +2573,14 @@
             ],
             "title": "Gender"
           },
+          "languages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Languages",
+            "type": "array"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/Link"
