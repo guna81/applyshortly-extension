@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ApplyShortly Form Assistant",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Fill and review multi-step job applications with your ApplyShortly profile and saved answers. Optional Auto submit.",
   "minimum_chrome_version": "125",
   "background": { "service_worker": "src/background.js", "type": "module" },

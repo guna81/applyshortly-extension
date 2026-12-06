@@ -573,12 +573,12 @@ test("the panel starts compact and opens in full by itself only when the agent n
   shapes.push(compact());
   assert.deepEqual(shapes, [false, false], "stays full between two questions");
 
-  // Answered and working for a few seconds without a new question: back to the compact view.
+  // Once opened for a question, it stays open while the agent works instead of collapsing between questions.
   page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name", "Answered start date"] });
   await tick(20);
   assert.ok(!compact(), "not straight after the answer");
   await tick(4200);
-  assert.ok(compact(), "compact again while working");
+  assert.ok(!compact(), "stays open while working after a question");
 
   // Shrunk to the floating button: a new question opens it too.
   page.shadow().querySelector('[aria-label="Minimise"]').click();
