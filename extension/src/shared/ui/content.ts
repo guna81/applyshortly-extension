@@ -607,6 +607,16 @@
       panel.idle();
       return;
     }
+    const usingAgent = agent?.agent_engine === "ai_led" || ["ai_led", "auto"].includes(state?.ctx?.agentEngine);
+    if (agent && ["stopped", "failed"].includes(agent.status) && !state?.postingGone && usingAgent) {
+      chat.lines.push({ role: "user", text: message });
+      chat.draft = "";
+      if (await startAgent({ keepChat: true })) {
+        await send({ type: "agentControl", action: "message", text: message }).catch((err: any) => panel.toast(err?.message, { persist: true }));
+      }
+      panel.idle();
+      return;
+    }
     if (agent?.status === "waiting") return replyToAgent(message);
     if (agentLive() || !state?.ctx) return; // it's clicking through the form; the box is off meanwhile
     if (P.isNavigateRequest(message)) {
@@ -638,7 +648,14 @@
       return;
     }
     chat.lines.push({ role: "user", text: message });
-    chat.lines.push({ role: "assistant", local: true, text: "Type an answer for the current field, or use the Agent based form assistant for AI assistance." });
+    chat.draft = "";
+    chat.lines.push({
+      role: "assistant",
+      local: true,
+      text: usingAgent
+        ? "Type an answer for the current field, or press Resume to have the agent continue."
+        : "Type an answer for the current field, or use the Agent based form assistant for AI assistance.",
+    });
     panel.idle();
   }
 
@@ -894,7 +911,7 @@
     get submittedReported() { return submittedReported; },
     get pageCount() { return pageCount(); },
     AUTO_APPLY_DELAY_S,
-    agentControl, askAssistant, autoApply, markSubmitted, outlineTarget, run: start, send,
+    agentControl, askAssistant, autoApply, markSubmitted, outlineTarget, resumeAgent, run: start, send,
     launch: launchFromButton,
     dismissLauncher() {
       launcherDismissedUrl = location.href;
@@ -1141,6 +1158,11 @@
       panel.agent(true);
       return false;
     }
+  }
+
+  async function resumeAgent() {
+    if (!agent || !["stopped", "failed"].includes(agent.status) || state?.postingGone) return false;
+    return startAgent({ keepChat: true });
   }
 
   async function agentControl(action: string, text?: string) {

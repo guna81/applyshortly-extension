@@ -447,6 +447,10 @@ export function ruleAgent(
     // page rewrite the form from the parsed file (Zoho Recruit). The resume belongs in the required field.
     if (resume && el.required === false && obs.elements.some((e: any) => e !== el && e.role === "file" && !e.disabled
       && e.required === true && /resume|résumé|\bcv\b|curriculum/i.test(fieldLabel(e)))) return null;
+    // A saved resume is already selected on the page (e.g. LinkedIn / Indeed pre-selected resume radio): keep it.
+    const hasSelectedResume = obs.elements.some((e: any) => e.role === "radio" && e.checked && !e.disabled
+      && /resume|résumé|\bcv\b|\.pdf\b|\.docx?\b/i.test(`${e.group ?? ""} ${e.name ?? ""} ${e.section ?? ""}`));
+    if (hasSelectedResume && !/cover|letter|photo|picture|portfolio|certificate|id\b|passport|transcript/i.test(label)) return null;
     const sole = obs.elements.filter((e: any) => e.role === "file" && !e.disabled).length === 1
       && !/cover|letter|photo|picture|portfolio|certificate|id\b|passport|transcript/i.test(label);
     return profile?.resume_url && (resume || sole) ? "resume" : null;

@@ -326,8 +326,8 @@ async function typeInto(driver, target, frames, text, adaptive = false, modelDri
       // picked from its list, and dependent fields (State after Country) unlock only on a pick.
       if (!adaptive) await sleep(TYPEAHEAD_WAIT_MS);
       const pick = adaptive
-        ? await waitForResult(() => driver.call(target.frame, "typedSuggestion", target.local, text, true), (r) => r?.ok, 1500)
-        : await driver.call(target.frame, "typedSuggestion", target.local, text, true);
+        ? await waitForResult(() => driver.call(target.frame, "typedSuggestion", target.local, text, true, true), (r) => r?.ok, 1500)
+        : await driver.call(target.frame, "typedSuggestion", target.local, text, true, true);
       if (pick?.ok) {
         await clickOption(driver, { ...target, local: pick.ref, selectionOption: true }, frames);
         return;
@@ -352,6 +352,7 @@ async function choose(driver, target, frames, answer, adaptive = false, modelDri
   let match = adaptive
     ? await waitForResult(() => driver.call(target.frame, "matchOption", target.local, answer, true, ruleMatch), (r) => r?.ok || r?.options?.length, target.popup && target.role === "textbox" ? DROPDOWN_WAIT_MS : 2500)
     : await driver.call(target.frame, "matchOption", target.local, answer, true, ruleMatch);
+  let didType = false;
   if (!match.ok && !(keepSearch && match.options?.length)) {
     // A typeahead: type the answer and wait for suggestions.
     const focus = await driver.call(target.frame, "focusForTyping", target.local);
@@ -362,6 +363,7 @@ async function choose(driver, target, frames, answer, adaptive = false, modelDri
       const typed = String(answer ?? "");
       if (typed && typed.length <= KEY_TYPING_LIMIT && driver.typeKeys) await driver.typeKeys(typed);
       else await driver.insertText(typed);
+      didType = Boolean(typed);
       if (!adaptive) await sleep(TYPEAHEAD_WAIT_MS);
       match = adaptive
         ? await waitForResult(() => driver.call(target.frame, "matchOption", target.local, answer, true, ruleMatch), (r) => r?.ok || (modelDriven && r?.options?.length))
@@ -388,7 +390,14 @@ async function choose(driver, target, frames, answer, adaptive = false, modelDri
     const keyed = (modelDriven || fastFail) ? { committed: "", verified: false, undone: true } : await commitByKeys(driver, target, answer);
     if (keyed.verified) return { matched: answer, ...keyed };
     // Keep the search and its choices visible so the model can select the site's exact label.
-    if (!keepSearch) await closePicker(driver, target);
+    if (!keepSearch) {
+      await closePicker(driver, target);
+      if (didType && keyed.undone !== false) {
+        const refocused = await driver.call(target.frame, "focusForTyping", target.local).catch(() => null);
+        if (refocused?.ok && refocused.mode === "keys") await driver.press("Backspace").catch(() => {});
+        await driver.call(target.frame, "blur", target.local).catch(() => {});
+      }
+    }
     const shown = match.options?.length ? ` Options shown: ${match.options.join(", ")}` : " No options appeared.";
     const left = keyed.undone === false && keyed.committed ? ` The field now shows "${keyed.committed}": fix it by hand.` : "";
     throw new Error(`No option matches "${answer}".${shown}${left}`.slice(0, 290));
@@ -1138,7 +1147,14 @@ export class Agent {
             label: String(res.actions?.[r.index]?.label || res.actions?.[r.index]?.type || "a field").replace(/^(?:Filled|Filling|Chose|Typed|Selected)\s+/i, ""),
             tried: typeof res.actions?.[r.index]?.text === "string" ? res.actions[r.index].text.slice(0, 60) : "", error: String(r.detail ?? "").slice(0, 200) }));
           this.progressGuard.noteFailures(failed.map((f) => f.label), failed);
-          this.progressGuard.noteDone(looks ? [] : results.filter((r) => r.ok).map((r) => String(res.actions?.[r.index]?.label || res.actions?.[r.index]?.type || "").trim()).filter(Boolean));
+          this.progressGuard.noteDone(looks ? [] : results.filter((r) => r.ok).map((r) => {
+            const act = res.actions?.[r.index];
+            const explicit = String(act?.label ?? "").trim();
+            const type = String(act?.type ?? "").trim();
+            if (explicit && explicit !== type) return explicit;
+            const targetName = act?.ref ? String(refs.get(act.ref)?.name ?? "").trim() : "";
+            return targetName ? `${type} ${targetName.slice(0, 60)}` : (explicit || type);
+          }).filter(Boolean));
         }
         if (res.status === "ready_for_review") {
           this.status = "ready";

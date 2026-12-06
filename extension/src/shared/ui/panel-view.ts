@@ -210,6 +210,8 @@
       .f .submit-main.secondary { flex: 1 1 0; font-weight: 500; font-size: 12px; background: transparent; color: var(--muted); }
       .f.wrap-actions { flex-wrap: wrap; }
       .f .submit-hint { flex: 1 0 100%; color: var(--warn); font-size: 11.5px; }
+      .f .hint-row { display: flex; align-items: center; gap: 8px; flex: 1 0 100%; }
+      .f .hint-row .submit-hint { flex: 1 1 0; }
       .pill { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; align-items: center; gap: 8px;
         padding: 6px 14px 6px 6px; border-radius: 99px; border: 1px solid var(--line); background: var(--bg); color: var(--fg);
         box-shadow: 0 8px 24px rgba(0,0,0,.18); cursor: pointer; font: inherit; font-weight: 600; }
@@ -929,15 +931,23 @@
         if (working) {
           p.append(composer(), agentControls());
         } else if (!ctl.submittedReported && ctl.agent && !ctl.state?.ctx) {
-          p.append(composer(), el("div", { class: "f" }, el("small", { class: "meta" }, "Review and submit using the form on this page.")));
+          const stopped = ["stopped", "failed"].includes(ctl.agent.status) && !ctl.state?.postingGone;
+          p.append(composer(), el("div", { class: "f" },
+            el("small", { class: "meta grow" }, "Review and submit using the form on this page."),
+            stopped ? btn("Resume", () => void ctl.resumeAgent(), "primary") : null));
         } else if (!ctl.submittedReported && ctl.state?.ctx && !ctl.state.postingGone) {
           if (view.countdown) p.append(countdown());
           p.append(composer());
           if (view.confirmSubmit) p.append(confirmSubmitted());
           else if (!view.countdown) {
             const why = blockersNow();
+            const stopped = Boolean(ctl.agent && ["stopped", "failed"].includes(ctl.agent.status));
             p.append(el("div", { class: "f wrap-actions" },
-              why.length ? el("small", { class: "submit-hint" }, `${why[0]}.`) : null,
+              stopped
+                ? el("div", { class: "hint-row" },
+                  why.length ? el("small", { class: "submit-hint" }, `${why[0]}.`) : el("span", { class: "grow" }),
+                  btn("Resume", () => void ctl.resumeAgent(), "primary"))
+                : why.length ? el("small", { class: "submit-hint" }, `${why[0]}.`) : null,
               ctl.state.appId != null ? btn("Already submitted", () => { view.confirmSubmit = true; render(); }, "ghost submit-main secondary") : el("span", { class: "grow" }),
               submit()));
           }
