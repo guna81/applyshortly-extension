@@ -31,8 +31,8 @@
       busy: null,
       error: null,
       toast: null,
-      // A run shows the compact panel (progress, Pause, Stop); the full panel opens on its own only
-      // when the user's answers are needed (see attention()). "–" shrinks it to the floating button.
+      // A run starts with the compact panel (progress, Pause, Stop); once the user's answers are needed
+      // (see attention()), the full panel opens and stays open unless the user shrinks it. "–" shrinks it to the floating button.
       minimized: false,
       compact: true,
       attentionKey: null, // what last opened it, so the user closing it keeps it closed until something new needs them
@@ -403,9 +403,6 @@
      * pointer is released; the click on the element under it fires first.
      */
     let pressed = false, renderHeld = false, pressTimer = null;
-    // After the user answers, how long the agent must work without a new question before the panel goes compact.
-    const COLLAPSE_AFTER_MS = 4000;
-    let collapseTimer = null;
     // The agent clicks and types with the same mouse and keyboard as the user, so one of its clicks
     // would end a drag of the panel: while the panel is held, the agent's input waits (see TabDriver).
     let agentHeld = false;
@@ -765,16 +762,7 @@
       const wrap = el("div", { class: "wrap", "data-theme": view.theme === "light" || view.theme === "dark" ? view.theme : null });
 
       const needs = attention();
-      if (needs) clearTimeout(collapseTimer);
       if (needs && needs !== view.attentionKey) Object.assign(view, { minimized: false, compact: false });
-      else if (!needs && view.attentionKey && agentBusy()) {
-        // Answered: back to the progress view, but only once the agent has worked a few seconds without
-        // asking again, so answering one question and getting the next doesn't flash the panel shut and open.
-        clearTimeout(collapseTimer);
-        collapseTimer = setTimeout(() => {
-          if (!view.compact && !attention() && agentBusy()) { view.compact = true; render(); }
-        }, COLLAPSE_AFTER_MS);
-      }
       view.attentionKey = needs;
 
       if (view.launcher && !view.busy && !view.error && !ctl.state?.ctx && !ctl.submittedReported && !ctl.agent) {
