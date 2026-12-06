@@ -1644,3 +1644,64 @@ test("a stall after actions that succeed but change nothing names the repeated a
   assert.ok(handoff, agent.log.join("\n"));
   assert.doesNotMatch(handoff, /stuck on: Experience in Months/);
 });
+
+test("a stall after an unlabeled repeated action includes the target element name", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([{ ref: "1", role: "button", name: "Next" }, { ref: "2", role: "textbox", name: "Location (city)", value: "Trichy" }], { document_id: "doc" }) });
+  let calls = 0;
+  const agent = new Agent({
+    tabId: 5, driver, files: async () => null,
+    notify: async (update) => { if (update.status === "waiting") agent.stop(); },
+    report: async () => {},
+    step: async (body) => {
+      calls += 1;
+      const ref = body.observation.elements.find((e) => e.name === "Next")?.ref;
+      return { guarded_commands: true, session_id: "s", status: "continue", actions: [{ type: "click", ref, command_id: "c" + calls, observation_id: body.observation.observation_id }] };
+    },
+  });
+  await agent.run();
+  const handoff = agent.log.find((line) => /I kept repeating: click Next\b/.test(line));
+  assert.ok(handoff, agent.log.join("\n"));
+});
+
+test("fastFail select clears unpicked search text when no option matches", async () => {
+  const driver = new FakeDriver({
+    top: () => frameObs([{ ref: "1", role: "textbox", name: "Location (city)", popup: true, value: "" }], { document_id: "doc" }),
+  });
+  const origCall = driver.call.bind(driver);
+  driver.call = async (frame, name, ...args) => {
+    if (name === "selectNative") return { native: false };
+    if (name === "focusForTyping") return { ok: true, mode: "keys", popup: true };
+    if (name === "matchOption") return { ok: false, options: ["Tiruchirappalli, Tamil Nadu, India"] };
+    if (name === "pickerOpen") return true;
+    if (name === "scrollOptions") return false;
+    if (name === "blur") return true;
+    return origCall(frame, name, ...args);
+  };
+  const pressed = [];
+  const origPress = driver.press.bind(driver);
+  driver.press = async (key) => { pressed.push(key); return origPress(key); };
+  let seenResult = null;
+  let calls = 0;
+  const agent = new Agent({
+    tabId: 5, driver, files: async () => null,
+    notify: async () => {},
+    report: async () => {},
+    step: async (body) => {
+      calls += 1;
+      if (calls === 1) {
+        const ref = body.observation.elements[0].ref;
+        return {
+          guarded_commands: true, local_rule_step: true, session_id: "s", status: "continue",
+          actions: [{ type: "select", ref, text: "Trichy, Tamil Nadu", fast_fail: true, command_id: "c1", observation_id: body.observation.observation_id }],
+        };
+      }
+      seenResult = body.results?.[0];
+      return { session_id: "s", status: "done", message: "done", actions: [] };
+    },
+  });
+  await agent.run();
+  assert.equal(seenResult?.ok, false);
+  assert.match(seenResult?.detail ?? "", /Tiruchirappalli, Tamil Nadu, India/);
+  assert.ok(pressed.includes("Escape"), `expected Escape to close picker, got ${JSON.stringify(pressed)}`);
+  assert.ok(pressed.includes("Backspace"), `expected Backspace to clear unpicked search text, got ${JSON.stringify(pressed)}`);
+});

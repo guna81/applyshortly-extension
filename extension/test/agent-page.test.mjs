@@ -949,3 +949,25 @@ test("observe: radios are named by their own row, and an unlabeled dropdown by i
   assert.equal(selects.length, 2);
   for (const s of selects) assert.ok(s.name, "every dropdown has a name");
 });
+
+test("aria-autocomplete=list input without role=combobox reports popup, focuses as popup, and resolves suggestions", () => {
+  const { A, observe, win } = page(`<form>
+    <div>
+      <p>Location (city)*</p>
+      <input id="loc" data-testid="typeahead-input" autocomplete="off" placeholder="Enter city or location" aria-autocomplete="list" value="Tiruchirappalli" />
+      <ul role="listbox">
+        <li role="option">Tiruchirappalli, Tamil Nadu, India</li>
+        <li role="option">Bengaluru, Karnataka, India</li>
+      </ul>
+    </div>
+  </form>`);
+  const loc = observe().elements.find((e) => e.name === "Location (city)");
+  assert.ok(loc);
+  assert.equal(loc.popup, true);
+  const focus = plain(A.focusForTyping(loc.ref));
+  assert.equal(focus.ok, true);
+  assert.equal(focus.popup, true);
+  assert.equal(plain(A.typedSuggestion(loc.ref, "Tiruchirappalli, Tamil Nadu, India", false, false)).ok, true);
+  assert.equal(plain(A.typedSuggestion(loc.ref, "Tiruchirappalli", false, true)).text, "Tiruchirappalli, Tamil Nadu, India");
+  win.close();
+});

@@ -2232,3 +2232,57 @@ test("stale panel host from a previous extension load is removed instead of figh
   assert.equal(page.win.document.querySelectorAll("jobhunt-autofill-panel").length, 0, "orphaned host removed after context loss");
   page.win.close();
 });
+
+test("chatting after stopping an Agent based run restarts the agent with the message and clears the composer", async () => {
+  const page = panelPage(() => { throw new Error("text assistant must not run"); }, {
+    form: '<form><label for="linkedin">LinkedIn Profile</label><input id="linkedin" required><button type="submit">Submit</button></form>',
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: { full_name: "Ada Lovelace" }, app: { id: 5 } }),
+  });
+  page.start();
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "initial agent start");
+  page.message({ type: "agentUpdate", status: "stopped", agent_engine: "ai_led", appId: 5, guarded_commands: true, message: "Stopped. The form is yours to finish.", log: [] });
+  await until(() => /Stopped: review the form/.test(page.shadow()?.textContent ?? ""), "stopped state");
+
+  const input = page.shadow().querySelector(".composer-input");
+  input.value = "take over now";
+  input.dispatchEvent(new page.win.Event("input", { bubbles: true }));
+  input.dispatchEvent(new page.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+  await until(() => page.sent.filter((m) => m.type === "agentStart").length >= 2, "agent restarted");
+  await until(() => page.sent.find((m) => m.type === "agentControl" && m.action === "message" && m.text === "take over now"), "message forwarded");
+  assert.equal(page.shadow().querySelector(".composer-input").value, "", "composer draft cleared");
+  assert.doesNotMatch(page.shadow().textContent, /use the Agent based form assistant/, "never shows rule-based fallback");
+  assert.match(page.shadow().textContent, /Stopped\. The form is yours to finish\./, "chat history preserved");
+  page.win.close();
+});
+
+test("stopped agent shows a Resume button that restarts the run keeping chat", async () => {
+  const page = panelPage(() => null, {
+    form: '<form><label for="linkedin">LinkedIn Profile</label><input id="linkedin" required><button type="submit">Submit</button></form>',
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: { full_name: "Ada Lovelace" }, app: { id: 5 } }),
+  });
+  page.start();
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "initial agent start");
+  page.message({ type: "agentUpdate", status: "stopped", agent_engine: "ai_led", appId: 5, guarded_commands: true, message: "Stopped. The form is yours to finish.", log: [] });
+  const resume = await until(() => [...(page.shadow()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Resume"), "Resume button");
+  resume.click();
+  await until(() => page.sent.filter((m) => m.type === "agentStart").length >= 2, "agent restarted via Resume");
+  assert.match(page.shadow().textContent, /Stopped\. The form is yours to finish\./, "chat history preserved on Resume");
+  page.win.close();
+});
+
+test("rule-based fallback clears the composer draft after sending", async () => {
+  const page = panelPage(() => ({}), {
+    form: '<form><label for="name">Full name</label><input id="name" required value="Ada Lovelace"><button type="submit">Submit</button></form>',
+    context: () => ({ profile: { full_name: "Ada Lovelace" }, app: { id: 5 }, aiDrafts: false }),
+  });
+  page.start();
+  await until(() => page.shadow()?.querySelector(".composer-input"), "composer ready");
+  const input = page.shadow().querySelector(".composer-input");
+  input.value = "hello there";
+  input.dispatchEvent(new page.win.Event("input", { bubbles: true }));
+  input.dispatchEvent(new page.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await until(() => /use the Agent based form assistant/.test(page.shadow()?.textContent ?? ""), "fallback reply");
+  assert.equal(page.shadow().querySelector(".composer-input").value, "", "composer draft cleared on fallback");
+  page.win.close();
+});

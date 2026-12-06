@@ -204,7 +204,7 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
       if (!SAFE_KEYS.test(String(action.key ?? ""))) return refuse("That key is not allowed. Use Tab, Escape, Space, Backspace or an Arrow key; Enter only works inside an open dropdown.");
     }
     if (action.type === "scroll" && !["up", "down"].includes(action.direction)) return refuse("scroll needs a direction, up or down.");
-    const verb = ({ type: "Filled", select: "Selected", check: "Chose" } as Record<string, string>)[action.type];
+    const verb = ({ type: "Filled", select: "Selected", check: "Chose", click: "Click" } as Record<string, string>)[action.type];
     const label = verb && el ? `${verb} ${String(el.group || el.name || "the field").slice(0, 80)}` : (({ review: "Reviewing the form", options: "Looking at the options" } as Record<string, string>)[action.type] ?? String(action.type));
     const ms = ["wait", "wait_for"].includes(action.type) && Number.isFinite(Number(action.ms)) ? Math.min(Math.max(0, Number(action.ms)), action.type === "wait" ? 5000 : 10000) : undefined;
     return { ok: true, action: { type: action.type, ref: action.ref, text: action.type === "press" ? undefined : action.text, checked: action.checked, direction: action.direction,

@@ -1338,8 +1338,13 @@
    * or it's ambiguous. Auto apply never guesses between candidates.
    */
   function findSubmitButton(doc, fields, { checkLayout = true, includeDisabled = false } = {}) {
-    const forms = new Set(fields.map((f) => f.el.closest?.("form")).filter(Boolean));
-    const scopes = forms.size === 1 ? [[...forms][0]] : domRoots(doc);
+    const dialogs = domRoots(doc)
+      .flatMap((r) => [...r.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')])
+      .filter((d) => isVisible(d, checkLayout) && d.querySelector('button, input[type=submit], [role="button"]'));
+    const activeModal = dialogs.at(-1) ?? null;
+    const scopedFields = activeModal ? fields.filter((f) => activeModal.contains(f.el)) : fields;
+    const forms = new Set(scopedFields.map((f) => f.el.closest?.("form")).filter(Boolean));
+    const scopes = forms.size === 1 ? [[...forms][0]] : activeModal ? [activeModal] : domRoots(doc);
     const usable = (el) => isVisible(el, checkLayout) && (includeDisabled || (!el.disabled && el.getAttribute("aria-disabled") !== "true"));
     const candidates = scopes.flatMap((scope) => [...scope.querySelectorAll('button, input[type=submit], [role="button"]')]).filter((el) => {
       if (!usable(el) || el.type === "reset") return false;

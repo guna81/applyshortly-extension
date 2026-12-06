@@ -432,3 +432,15 @@ test("ruleAgent fills salary when currency matches and converts INR to LPA", asy
   assert.equal(second.status, "continue");
   assert.deepEqual(second.actions.map((a) => [a.ref, a.text]), [["0.2", "2200000"]]);
 });
+
+test("ruleAgent skips uploading a new resume when a saved resume radio is already selected", async () => {
+  const step = ruleAgent(PROFILE, null);
+  const res = await step(obs([
+    { ref: "0.1", role: "radio", group: "Resume", name: "Alex Resume.pdf", checked: true },
+    { ref: "0.2", role: "radio", group: "Resume", name: "Old Resume.pdf", checked: false },
+    { ref: "0.3", role: "file", name: "Upload resume", required: false, value: "" },
+    { ref: "0.4", role: "button", name: "Next" },
+  ]));
+  assert.equal(res.status, "continue");
+  assert.deepEqual(res.actions.map((a) => [a.type, a.ref]), [["click", "0.4"]]);
+});

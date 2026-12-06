@@ -274,7 +274,7 @@
       const mode = el.inputMode ? { input_mode: clip(el.inputMode, 20) } : {};
       const pat = el.getAttribute?.("pattern") ? { pattern: clip(el.getAttribute("pattern"), 200) } : {};
       return [base(el, { role, name: label, input_type: rich ? "richtext" : el.type || "text", value: clip(rich ? clean(F.textValue(el)) : el.value || picked || "", 2000), required,
-        ...(el.matches('[role="combobox"], .pac-target-input') ? { popup: true } : {}), ...group, ...cap, ...mode, ...pat, ...invalidInfo(field) })];
+        ...(el.matches('[role="combobox"], .pac-target-input, [aria-autocomplete="list"], [aria-autocomplete="both"]') ? { popup: true } : {}), ...group, ...cap, ...mode, ...pat, ...invalidInfo(field) })];
     }
     if (field.kind === "select") {
       const chosen = el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
@@ -843,7 +843,7 @@
     // Date and time inputs don't take typed text reliably; their value is set directly.
     if (/^(date|month|time|datetime-local|week|color|range)$/.test(el.type)) return { ok: true, mode: "direct" };
     el.select?.();
-    const popup = Boolean(el.classList?.contains("pac-target-input") || el.getAttribute?.("aria-haspopup") === "listbox" || el.getAttribute?.("role") === "combobox");
+    const popup = Boolean(el.classList?.contains("pac-target-input") || el.getAttribute?.("aria-haspopup") === "listbox" || el.getAttribute?.("role") === "combobox" || ["list", "both"].includes(el.getAttribute?.("aria-autocomplete")));
     return { ok: true, mode: "keys", ...(popup ? { popup: true } : {}) };
   }
 
@@ -971,7 +971,7 @@
     const el = find(ref);
     if (!el) return { ok: false };
     let options;
-    if (el.matches?.('[role="combobox"], [aria-haspopup], [aria-expanded], [aria-controls], [aria-owns]')) {
+    if (el.matches?.('[role="combobox"], [aria-haspopup], [aria-expanded], [aria-controls], [aria-owns], [aria-autocomplete="list"], [aria-autocomplete="both"]')) {
       options = visibleOptions(ref, checkLayout);
     } else {
       // A plain box: trust only what appeared since noteShown, in response to the typing. One

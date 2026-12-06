@@ -460,6 +460,22 @@ test("findSubmitButton: Google Forms' role=button Submit; ambiguous or missing g
   assert.equal(next.F.findSubmitButton(next.doc, next.F.collectFields(next.doc, { checkLayout: false }), { checkLayout: false }), null);
 });
 
+test("findSubmitButton: scopes to an open modal dialog so background Easy Apply buttons do not make it ambiguous", () => {
+  const { doc, F } = page(`
+    <main>
+      <form><input type="text" placeholder="Search jobs"></form>
+      <button type="button">Easy Apply</button>
+    </main>
+    <dialog open>
+      <p>Review your application</p>
+      <label><input type="checkbox" checked> Follow Company</label>
+      <button type="button">Back</button>
+      <button type="button">Submit application</button>
+    </dialog>`);
+  const fields = F.collectFields(doc, { checkLayout: false });
+  assert.equal(F.findSubmitButton(doc, fields, { checkLayout: false })?.textContent, "Submit application");
+});
+
 // A Material-style dropdown: a combobox host whose options only exist, in an overlay, while open.
 const MATERIAL = `
   <label id="gl">Gender*</label>
