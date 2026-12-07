@@ -137,7 +137,7 @@ test("Contact Form 7: required questions, option groups and hidden anti-spam fie
   assert.equal(F.apply(group, "SQL"), null, "does not auto-tick checkbox groups");
   assert.equal(F.findSubmitButton(doc, fields, { checkLayout: false })?.value, "Send");
   assert.equal(F.profileAnswer("Qualification", PROFILE, null).value, "M.Sc. Computing");
-  assert.equal(F.profileAnswer("Exp. in IT Industry", PROFILE, null).value, "5.6 years");
+  assert.equal(F.profileAnswer("Exp. in IT Industry", PROFILE, null).value, "6 years");
 });
 
 test("Send is accepted only as a native submit in the identified application form", () => {
@@ -220,7 +220,7 @@ test("profile answers for the questions on a typical Indian tech-hiring form", (
   assert.equal(answer("E-Mail ID?"), "ada@example.com");
   assert.equal(answer("Current Location?"), "London, UK");
   assert.equal(answer("Current company Name ?"), "Analytical Engines");
-  assert.equal(answer("Total Years of full-time experience?"), "5.6 years");
+  assert.equal(answer("Total Years of full-time experience?"), "6 years");
   assert.equal(answer("What is your highest educational qualification?"), "M.Sc. Computing");
   assert.equal(answer("Please mention your B.Tech/B.E. college (IIT/NIT) and branch."), "Imperial College – Computing");
   assert.equal(answer("LinkedIn profile"), "https://linkedin.com/in/ada");
@@ -239,7 +239,7 @@ test("current company is flagged for review when no job is marked current", () =
 
 test("annual compensation uses the saved current or expected amount only in matching currency", () => {
   const { F } = page("");
-  const profile = { ...PROFILE, preferences: { current_ctc: "1850000", expected_ctc: "2450000", currency: "INR" } };
+  const profile = { ...PROFILE, preferences: { current_ctc: "1850000.00", expected_ctc: "2450000.00", currency: "INR" } };
   assert.equal(F.profileAnswer("What are your annual expectations (in INR)?", profile).value, "2450000");
   assert.equal(F.profileAnswer("What are your annual expectations (in USD)?", profile), null);
   assert.equal(F.profileAnswer("What are your annual expectations?", profile), null);
@@ -249,11 +249,11 @@ test("annual compensation uses the saved current or expected amount only in matc
   assert.equal(F.profileAnswer("Last drawn monthly salary (INR)?", profile), null);
 });
 
-test("salary in lakhs per annum converts saved rupees to the requested unit", () => {
+test("salary in lakhs per annum converts saved rupees to the requested unit as whole numbers", () => {
   const { F } = page("");
-  const profile = { ...PROFILE, preferences: { current_ctc: "1,850,000", expected_ctc: "2450000", currency: "INR" } };
-  assert.equal(F.profileAnswer("What’s your current salary? (in lakhs per annum)", profile).value, "18.5");
-  assert.equal(F.profileAnswer("Expected CTC (LPA)", profile).value, "24.5");
+  const profile = { ...PROFILE, preferences: { current_ctc: "1,850,000.00", expected_ctc: "2450000.00", currency: "INR" } };
+  assert.equal(F.profileAnswer("What’s your current salary? (in lakhs per annum)", profile).value, "19");
+  assert.equal(F.profileAnswer("Expected CTC (LPA)", profile).value, "25");
   assert.equal(F.profileAnswer("Current salary in lakhs per month", profile), null);
   assert.equal(F.profileAnswer("Current salary in USD (LPA)", profile), null);
   assert.equal(F.profileAnswer("Current CTC (LPA)", { ...profile, preferences: { ...profile.preferences, currency: "USD" } }), null);
@@ -337,10 +337,11 @@ test("chooseOption refuses ambiguous matches", () => {
   assert.equal(F.chooseOption(opts, "years"), null);
 });
 
-test("number inputs get just the number", () => {
+test("number inputs get just the whole number without decimals", () => {
   const { doc, F } = page('<label for="y">Years of experience</label><input id="y" type="number">');
   const [field] = F.collectFields(doc, { checkLayout: false });
-  assert.equal(F.apply(field, "5.6 years"), "5.6");
+  assert.equal(F.apply(field, "5.6 years"), "6");
+  assert.equal(F.apply(field, "120,000.00"), "120000");
   assert.equal(F.apply(field, "plenty"), null);
 });
 
@@ -539,10 +540,11 @@ test("invalidReason returns the site's own message", () => {
   assert.equal(F.invalidReason(F.collectFields(doc, { checkLayout: false })[0]), "Please enter a valid Current CTC.");
 });
 
-test("numericVariants spells a rejected value as just the number", () => {
+test("numericVariants spells a rejected value as just the whole number", () => {
   const { F } = page("");
-  assert.deepEqual(plain(F.numericVariants("5.6 years")), ["5.6"]);
+  assert.deepEqual(plain(F.numericVariants("5.6 years")), ["6"]);
   assert.deepEqual(plain(F.numericVariants("INR 1,900,000")), ["1,900,000", "1900000"]);
+  assert.deepEqual(plain(F.numericVariants("INR 1,900,000.00")), ["1900000"]);
   assert.deepEqual(plain(F.numericVariants("London")), []);
   assert.deepEqual(plain(F.numericVariants("1900000")), []);
 });

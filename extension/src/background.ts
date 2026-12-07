@@ -210,8 +210,10 @@ async function hello(tabId, url, reloaded = false) {
   if (id !== null) {
     await setTab(tabId, { appId: id, origin, tracked: true });
     // Autopilot's window has nobody watching: Auto apply sends only what is certain (see content.js).
+    // Attended tabs opened from ApplyShortly respect the user's "Auto submit" preference.
     const unattended = (await autopilotWindow())?.tabId === tabId;
-    return { appId: id, mode: "fill", autoSubmit: await claimAutoApply(id, url), ...(unattended ? { unattended } : {}) };
+    const autoApplyOn = unattended || (await settings()).autoApply === true;
+    return { appId: id, mode: "fill", autoSubmit: autoApplyOn ? await claimAutoApply(id, url) : false, ...(unattended ? { unattended } : {}) };
   }
   const current = await getTab(tabId);
   if (current && current.origin === origin) return { appId: current.appId, mode: "continue", attemptPending: current.attemptPending === true };
@@ -974,6 +976,8 @@ const handlers = {
     const result = ["submission_attempted", "submitted"].includes(msg.event.event)
       ? await syncOutcome(msg.event) : await (await bridge()).report(msg.event);
     if (msg.event.event === "submitted" && sender.tab) {
+      const running = agents.get(sender.tab.id);
+      if (running && !running.stopped) running.stop("Application submitted.");
       await clearTab(sender.tab.id);
       await autopilotAttempted(sender.tab.id, { confirmed: true });
     }

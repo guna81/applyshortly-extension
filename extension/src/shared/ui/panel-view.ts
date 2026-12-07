@@ -458,7 +458,6 @@
     function setMinimized(value) {
       if (value) view.countdown?.cancel(); // never submit from a panel the user can't see
       view.minimized = value;
-      try { void chrome.runtime.sendMessage({ type: "panelPreference", minimized: value }).catch(() => {}); } catch { /* not remembered */ }
       render();
       // Every caller is the user minimising or reopening: keep keyboard focus on what they act on.
       root.querySelector(value ? ".pill" : ".p")?.focus({ preventScroll: true });
@@ -574,7 +573,8 @@
       const completed = agent?.status === "ready";
       const missing = completed ? P.missingRequired(results, ctl.state?.readiness ?? agent?.readiness).count : 0;
       const full = ctl.submittedReported || (!missing && summary.progress >= 1);
-      const headline = ctl.submittedReported ? "Saved in ApplyShortly ✓"
+      const trackedSubmitted = ctl.submittedReported && ctl.state?.appId != null;
+      const headline = ctl.submittedReported ? (trackedSubmitted ? "Saved in ApplyShortly ✓" : "Application submitted ✓")
         : agent && ["stopped", "failed"].includes(agent.status) ? "Stopped: review the form"
         : missing ? `${missing} required ${missing === 1 ? "answer" : "answers"} needed`
         : completed ? "Ready for your review"
@@ -591,7 +591,7 @@
       const reading = busy && !full && !total && !filledCount;
       const unknownTotal = busy && !full && !total && filledCount > 0;
       const stopped = Boolean(agent && ["stopped", "failed"].includes(agent.status));
-      const meta = ctl.submittedReported ? "Tracked in ApplyShortly"
+      const meta = ctl.submittedReported ? (trackedSubmitted ? "Tracked in ApplyShortly" : "Submitted on this site")
         : missing ? "Fill the remaining required fields to continue."
         : completed ? "Review your answers on the form before submitting."
         : paused ? "Paused. Press Resume to continue."
@@ -866,10 +866,11 @@
 
         const body = el("div", { class: "body" });
         if (ctl.submittedReported) {
+          const tracked = ctl.state?.appId != null;
           body.append(el("div", { class: "msg good" },
-            el("b", {}, "Saved in ApplyShortly"),
-            el("p", {}, ctl.state.appId != null ? "This application is now marked Submitted. Good luck!" : "Done."),
-            ctl.state.ctx?.baseUrl ? btn("Open ApplyShortly", () => window.open(`${ctl.state.ctx.baseUrl}/applications`, "_blank"), "primary") : null,
+            el("b", {}, tracked ? "Saved in ApplyShortly" : "Application submitted"),
+            el("p", {}, tracked ? "This application is now marked Submitted. Good luck!" : "Your application was submitted. Good luck!"),
+            ctl.state?.ctx?.baseUrl ? btn("Open ApplyShortly", () => window.open(`${ctl.state.ctx.baseUrl}/applications`, "_blank"), "primary") : null,
           ));
         } else {
           body.append(chatView(results));
@@ -916,7 +917,7 @@
           el("span", { class: "grow meta" }, "Did you submit it?"),
           btn("Yes, I submitted it", () => { view.confirmSubmit = false; void ctl.markSubmitted("marked from the extension panel"); }, "primary"),
           btn("Not yet", () => { view.confirmSubmit = false; render(); }, "ghost"));
-        if (working) {
+        if (working && !ctl.submittedReported) {
           p.append(composer(), agentControls());
         } else if (!ctl.submittedReported && ctl.agent && !ctl.state?.ctx) {
           const stopped = ["stopped", "failed"].includes(ctl.agent.status) && !ctl.state?.postingGone;
@@ -1023,7 +1024,7 @@
       focus: focusField,
       countdownLeft() { return view.countdown?.left ?? null; },
       cancelCountdown() { view.countdown?.cancel(); },
-      async restore({ show = false }: { show?: boolean } = {}) {
+      async restore(_opts: { show?: boolean } = {}) {
         try {
           const saved = await chrome.storage.local.get(["panelDock", "panelPos", "theme", "autoApply", "aiDrafts", "fillOptional"]);
           if (validPos(saved.panelPos)) view.pos = saved.panelPos;
@@ -1046,11 +1047,11 @@
         } catch { /* no storage: right side, full size, the page's colour scheme */ }
         launcherToken++;
         view.launcher = false;
-        // A new run starts as the compact panel, or as the floating button if the user shrank it to that.
+        // A new run always starts as the compact panel (progress, Pause, Stop), never the floating button.
         if (!host?.isConnected || !root?.querySelector(".p")) {
           view.compact = true;
           view.attentionKey = null;
-          view.minimized = !show && Boolean((await chrome.runtime.sendMessage({ type: "panelPreference" }).catch(() => ({})))?.data);
+          view.minimized = false;
         }
       },
     };

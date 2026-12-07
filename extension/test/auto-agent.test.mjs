@@ -356,3 +356,61 @@ test("autoAgent falls back to rules_led on HTTP 402 during a subsequent agent tu
   assert.equal(res.status, "ask_user");
   assert.match(res.message, /out of AI credits/i);
 });
+
+test("autoAgent with skipAgentWhenReady finishes with 0 LLM calls when required fields are filled (even with empty optionals)", async () => {
+  let agentCreated = false;
+  const step = autoAgent(
+    () => ruleAgent(PROFILE, null, { handoffOnly: true, fillOptional: true }),
+    () => { agentCreated = true; return async () => { throw new Error("should not call agent"); }; },
+    () => ruleAgent(PROFILE, null, { handoffOnly: false, fillOptional: true }),
+    { canUseAgent: () => true, skipAgentWhenReady: true },
+  );
+
+  const fields = [
+    { ref: "0.1", role: "textbox", name: "Full name", required: true, value: "" },
+    { ref: "0.2", role: "textbox", name: "Email", required: true, value: "" },
+    { ref: "0.3", role: "textarea", name: "Additional notes", required: false, value: "" },
+  ];
+
+  let res = await step({ observation: makeObs(fields), results: [] });
+  assert.equal(res.status, "continue");
+  fields[0].value = res.actions[0].text;
+
+  res = await step({ observation: makeObs(fields), results: [{ index: 0, ok: true, result: { verified: true } }] });
+  assert.equal(res.status, "continue");
+  fields[1].value = res.actions[0].text;
+
+  res = await step({ observation: makeObs(fields), results: [{ index: 0, ok: true, result: { verified: true } }] });
+  assert.equal(agentCreated, false);
+  assert.equal(res.status, "ready_for_review");
+  assert.equal(res.agent_engine, "rules_led");
+  assert.equal(res.filled.some((f) => f.label === "Full name"), true);
+  assert.equal(res.filled.some((f) => f.label === "Email"), true);
+});
+
+test("autoAgent with skipAgentWhenReady still falls back to Agent when a required field is unresolved", async () => {
+  let modelCalls = 0;
+  const request = async () => {
+    modelCalls += 1;
+    return { text: "", tool_calls: [{ name: "ask_user", arguments: { ref: "0.2", question: "Why this role?" } }] };
+  };
+  const step = autoAgent(
+    () => ruleAgent(PROFILE, null, { handoffOnly: true }),
+    () => formAgent(null, PROFILE, null, request),
+    () => ruleAgent(PROFILE, null, { handoffOnly: false }),
+    { canUseAgent: () => true, skipAgentWhenReady: true },
+  );
+
+  const fields = [
+    { ref: "0.1", role: "textbox", name: "Full name", required: true, value: "" },
+    { ref: "0.2", role: "textarea", name: "Why this role?", required: true, value: "" },
+  ];
+
+  let res = await step({ observation: makeObs(fields), results: [] });
+  fields[0].value = res.actions[0].text;
+
+  res = await step({ observation: makeObs(fields), results: [{ index: 0, ok: true, result: { verified: true } }] });
+  assert.equal(modelCalls, 1);
+  assert.equal(res.status, "ask_user");
+  assert.equal(res.agent_engine, "ai_led");
+});

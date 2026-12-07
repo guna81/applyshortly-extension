@@ -782,13 +782,29 @@
     }).map((el) => F.cleanLabel(el.textContent ?? ""));
   }
 
-  const hasReceipt = () => receiptTexts().some((text) => !receiptBaseline.includes(text));
+  const STRONG_RECEIPT_RE = /\b(?:your application (?:has been |was )?(?:successfully )?(?:submitted|received)|application (?:submitted|received) successfully|we (?:have )?received your application)\b/i;
+  const hasFormInputs = () => F.collectFields(document).some((f) => ["text", "select", "radio", "dropdown", "file"].includes(f.kind));
+  const newReceipts = () => receiptTexts().filter((text) => !receiptBaseline.includes(text));
+  const hasReceipt = () => newReceipts().length > 0;
+  const hasAgentReceipt = () => {
+    const fresh = newReceipts();
+    if (!fresh.length) return false;
+    return fresh.some((text) => STRONG_RECEIPT_RE.test(text)) || !hasFormInputs();
+  };
+  const agentActive = () => agentLive() || agent?.status === "ready";
   // The site moved to its own confirmation page (a single-page app changes the address without reloading).
   const reachedConfirmationPage = () => typeof location !== "undefined" && Boolean(location?.href) && location.href !== attemptUrl && F.confirmationPath(location.href);
+  const isAgentConfirmationPage = () => F.looksSubmitted(document, location.href) || hasAgentReceipt();
 
   function checkConfirmation() {
-    if (!attemptPending || submittedReported) return;
-    if (hasReceipt()) void markSubmitted("site confirmed application receipt");
+    if (submittedReported) return;
+    if (attemptPending) {
+      if (hasReceipt()) void markSubmitted("site confirmed application receipt");
+      else if (reachedConfirmationPage()) void markSubmitted("confirmation page");
+      return;
+    }
+    if (!agentActive()) return;
+    if (hasAgentReceipt()) void markSubmitted("site confirmed application receipt");
     else if (reachedConfirmationPage()) void markSubmitted("confirmation page");
   }
 
@@ -796,9 +812,18 @@
   new MutationObserver(checkConfirmation).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
 
   async function markSubmitted(note) {
-    if (submittedReported || state?.appId == null) return;
+    if (submittedReported) return;
+    const appId = state?.appId ?? agent?.appId ?? null;
+    if (appId == null && !agentActive()) return;
     submittedReported = true;
-    await report("submitted", note ? { note } : {});
+    if (agent && !["stopped", "failed"].includes(agent.status)) {
+      agent = { ...agent, status: "stopped", question: null };
+      void send({ type: "agentControl", action: "stop" }).catch(() => {});
+    }
+    if (appId != null) {
+      if (!state) state = { appId, ctx: null, results: [] };
+      await report("submitted", note ? { note } : {});
+    }
     panel.idle();
   }
 
@@ -1076,9 +1101,10 @@
     startAutoDetect();
   }
   // The Navigation API sees the page's own pushState/replaceState; the other two cover older routes.
-  try { (globalThis as any).navigation?.addEventListener?.("currententrychange", checkLauncherUrl); } catch { /* not available */ }
-  addEventListener("popstate", checkLauncherUrl);
-  addEventListener("hashchange", checkLauncherUrl);
+  const onUrlChange = () => { checkLauncherUrl(); checkConfirmation(); };
+  try { (globalThis as any).navigation?.addEventListener?.("currententrychange", onUrlChange); } catch { /* not available */ }
+  addEventListener("popstate", onUrlChange);
+  addEventListener("hashchange", onUrlChange);
   document.addEventListener(
     "click",
     () => {
@@ -1143,6 +1169,10 @@
 
   async function startAgent({ autoSubmit = false, keepChat = false } = {}) {
     if (agent && !keepChat) chat = newChat(); // a restart begins a clean conversation: the last run's steps and questions are not this one's
+    if (!attemptPending) {
+      receiptBaseline = receiptTexts();
+      attemptUrl = location.href;
+    }
     agent = { status: "starting", log: [], appId: state?.appId ?? null, ...(keepChat && agent?.agent_engine ? { agent_engine: agent.agent_engine } : {}) };
     shownLog = [];
     panel.agent(true);
@@ -1272,6 +1302,11 @@
     if (msg?.type === "agentUpdate") {
       const previous = agent;
       agent = { ...msg, agent_engine: msg.agent_engine ?? previous?.agent_engine };
+      if (submittedReported) {
+        panel.idle();
+        sendResponse({ ok: true });
+        return;
+      }
       keepRunAlive();
       void agentChanged(previous, agent);
       sendResponse({ ok: true });
@@ -1310,6 +1345,14 @@
       handedOff = true;
       agent = await send({ type: "agentStatus" }).catch(() => null);
       if (!agent) return;
+      if (isAgentConfirmationPage()) {
+        if (agent.appId != null) state = { appId: agent.appId, ctx: null, results: [] };
+        await panel.restore({ show: true });
+        await markSubmitted(hasReceipt() ? "site confirmed application receipt" : "confirmation page");
+        return;
+      }
+      receiptBaseline = receiptTexts();
+      attemptUrl = location.href;
       keepRunAlive();
       shownLog = (agent.log ?? []).map(String);
       await panel.restore({ show: true });
