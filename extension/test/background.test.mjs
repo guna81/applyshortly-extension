@@ -501,18 +501,34 @@ test('the agent refuses an application whose last submission is unconfirmed', as
   assert.equal(h.calls.some((c) => c === 'agentRun'), false);
 });
 
-test('a page opened by Apply in ApplyShortly auto applies once its one-time code is claimed', async () => {
+test('a page opened by Apply in ApplyShortly auto applies only when Auto submit is on or in an Autopilot window', async () => {
+  // Default (Auto submit OFF): attended tab must not claim or auto-submit.
+  const off = harness({ autofillId: 7, autoCode: 'fixture-one-time-apply-code', claimed: true });
+  const offHello = await off.send({ type: 'hello', url: 'https://www.linkedin.com/jobs/view/9' }, off.content);
+  assert.equal(JSON.stringify(offHello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: false }));
+  assert.equal(off.calls.some((c) => c.claim), false);
+
+  // Auto submit ON: attended tab claims the one-time code and auto-applies.
   const opened = harness({ autofillId: 7, autoCode: 'fixture-one-time-apply-code', claimed: true });
+  opened.local.autoApply = true;
   const hello = await opened.send({ type: 'hello', url: 'https://www.linkedin.com/jobs/view/9' }, opened.content);
   // Objects from the worker's own realm: compare their fields.
   assert.equal(JSON.stringify(hello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: true }));
   assert.equal(JSON.stringify(opened.calls.find((c) => c.claim)?.claim), JSON.stringify({ id: 7, code: 'fixture-one-time-apply-code' }));
 
+  // Autopilot window: claims the one-time code even when the popup Auto submit toggle is OFF.
+  const autopilot = harness({ autofillId: 7, autoCode: 'fixture-one-time-apply-code', claimed: true });
+  autopilot.session.autopilotWindow = { windowId: 50, tabId: 10, applicationId: 7, openedAt: Date.now() };
+  const apHello = await autopilot.send({ type: 'hello', url: 'https://acme.wd5.myworkdayjobs.com/job' }, autopilot.content);
+  assert.equal(JSON.stringify(apHello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: true, unattended: true }));
+
   // Already claimed (a reload), or forged: fill only.
   const reloaded = harness({ autofillId: 7, autoCode: 'fixture-one-time-apply-code', claimed: false });
+  reloaded.local.autoApply = true;
   assert.equal((await reloaded.send({ type: 'hello', url: 'https://www.linkedin.com/jobs/view/9' }, reloaded.content)).data.autoSubmit, false);
   // Open & Autofill links carry no code: nothing is claimed.
   const plain = harness({ autofillId: 7 });
+  plain.local.autoApply = true;
   assert.equal((await plain.send({ type: 'hello', url: 'https://www.linkedin.com/jobs/view/9' }, plain.content)).data.autoSubmit, false);
   assert.equal(plain.calls.some((c) => c.claim), false);
 });

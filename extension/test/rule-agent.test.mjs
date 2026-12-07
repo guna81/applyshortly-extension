@@ -433,6 +433,54 @@ test("ruleAgent fills salary when currency matches and converts INR to LPA", asy
   assert.deepEqual(second.actions.map((a) => [a.ref, a.text]), [["0.2", "2200000"]]);
 });
 
+test("ruleAgent fills salary and numeric fields as whole numbers without decimals", async () => {
+  const decProfile = {
+    ...PROFILE,
+    total_experience_years: 5.6,
+    preferences: { expected_ctc: "2250000.00", current_ctc: "1850000.00", currency: "INR" },
+    answers: [{ id: 9, question_pattern: "Expected Bonus", answer: "150000.00" }],
+  };
+  const step = ruleAgent(decProfile, null, { handoffOnly: true });
+  const first = await step(obs([
+    { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "" },
+    { ref: "0.2", role: "textbox", name: "Current Annual Salary (INR)", required: true, value: "" },
+    { ref: "0.3", role: "textbox", name: "Total Years of Experience", required: true, value: "" },
+    { ref: "0.4", role: "textbox", name: "Expected Bonus", required: true, value: "" },
+  ]));
+  assert.equal(first.status, "continue");
+  assert.deepEqual(first.actions.map((a) => [a.ref, a.text]), [["0.1", "23"]]);
+  const second = await step({
+    ...obs([
+      { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "23" },
+      { ref: "0.2", role: "textbox", name: "Current Annual Salary (INR)", required: true, value: "" },
+      { ref: "0.3", role: "textbox", name: "Total Years of Experience", required: true, value: "" },
+      { ref: "0.4", role: "textbox", name: "Expected Bonus", required: true, value: "" },
+    ]),
+    results: [{ index: 0, ok: true, result: { verified: true, value_after: "23" } }],
+  });
+  assert.deepEqual(second.actions.map((a) => [a.ref, a.text]), [["0.2", "1850000"]]);
+  const third = await step({
+    ...obs([
+      { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "23" },
+      { ref: "0.2", role: "textbox", name: "Current Annual Salary (INR)", required: true, value: "1850000" },
+      { ref: "0.3", role: "textbox", name: "Total Years of Experience", required: true, value: "" },
+      { ref: "0.4", role: "textbox", name: "Expected Bonus", required: true, value: "" },
+    ]),
+    results: [{ index: 0, ok: true, result: { verified: true, value_after: "1850000" } }],
+  });
+  assert.deepEqual(third.actions.map((a) => [a.ref, a.text]), [["0.3", "6"]]);
+  const fourth = await step({
+    ...obs([
+      { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "23" },
+      { ref: "0.2", role: "textbox", name: "Current Annual Salary (INR)", required: true, value: "1850000" },
+      { ref: "0.3", role: "textbox", name: "Total Years of Experience", required: true, value: "6" },
+      { ref: "0.4", role: "textbox", name: "Expected Bonus", required: true, value: "" },
+    ]),
+    results: [{ index: 0, ok: true, result: { verified: true, value_after: "6" } }],
+  });
+  assert.deepEqual(fourth.actions.map((a) => [a.ref, a.text]), [["0.4", "150000"]]);
+});
+
 test("ruleAgent skips uploading a new resume when a saved resume radio is already selected", async () => {
   const step = ruleAgent(PROFILE, null);
   const res = await step(obs([

@@ -907,14 +907,17 @@
   }
 
   /**
-   * Other ways to write a value the page rejected: just the number ("5.6 years" → "5.6", "INR 1,900,000"
+   * Other ways to write a value the page rejected: just the whole number ("5.6 years" → "6", "INR 1,900,000"
    * → "1,900,000" or "1900000"). Empty unless it has both digits and other characters.
    */
   function numericVariants(value) {
     const s = String(value ?? "");
-    const core = /\d[\d,]*(\.\d+)?/.exec(s)?.[0];
+    const core = /\d[\d,]*(?:\.\d+)?/.exec(s)?.[0];
     if (!core || core === s || !/[a-z]/i.test(s)) return [];
-    return [...new Set([core, core.replace(/,/g, "")])].filter((v) => v !== s);
+    const plain = core.replace(/,/g, "");
+    const whole = Number.isFinite(Number(plain)) ? String(Math.round(Number(plain))) : plain;
+    const withCommas = core.includes(".") ? whole : core;
+    return [...new Set([withCommas, whole])].filter((v) => v !== s);
   }
 
   function labelOfOption(radio) {
@@ -1269,9 +1272,9 @@
         value = plan.text;
       }
       if (field.el.type === "number") {
-        const n = /-?\d+(\.\d+)?/.exec(answer)?.[0];
+        const n = /-?\d+(?:\.\d+)?/.exec(String(answer).replace(/,/g, ""))?.[0];
         if (!n) return null;
-        value = n;
+        value = String(Math.round(Number(n)));
       }
       setValue(field.el, value);
       return value;

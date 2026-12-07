@@ -5,12 +5,19 @@ import { CREDIT_FALLBACK_NOTICE, hasApplicationFields, isInsufficientCreditsErro
 
 export interface AutoAgentOptions {
   canUseAgent?: () => Promise<boolean> | boolean;
+  /** Skip Phase 2 Agent review when the deterministic rule pass completes all required fields
+   *  cleanly (used when replaying already-reviewed answers for Submit). */
+  skipAgentWhenReady?: boolean;
 }
 
 const pageKeyOf = (obs: any): string => JSON.stringify([String(obs?.url ?? ""), String(obs?.document_id ?? "")]);
 
+const isRequiredComplete = (h: any): boolean => Boolean(
+  h && h.hasFields && h.missingRequiredCount === 0 && !h.hasErrors && !h.hasNavButton && (h.failedFields?.length ?? 0) === 0,
+);
+
 const isCleanComplete = (h: any): boolean => Boolean(
-  h && h.hasFields && h.missingRequiredCount === 0 && h.emptyOptionalCount === 0 && !h.hasErrors && !h.hasNavButton && (h.failedFields?.length ?? 0) === 0,
+  isRequiredComplete(h) && h.emptyOptionalCount === 0,
 );
 
 const mergeFilledLists = (baseMap: Record<string, any>, incoming: any[]): any[] => {
@@ -127,6 +134,17 @@ export function autoAgent(
 
     const ruleSummary = String(ruleRes.message ?? "").trim();
     const preMessages = ruleSummary ? [ruleSummary] : undefined;
+
+    if (options.skipAgentWhenReady && isRequiredComplete(h)) {
+      return withFilled({
+        ...ruleRes,
+        status: "ready_for_review",
+        actions: [],
+        message: ruleSummary
+          ? `${ruleSummary} Please review and submit your application.`
+          : "Please review and submit your application.",
+      });
+    }
 
     if (!hasAgent) {
       if (cleanComplete) {

@@ -18,8 +18,8 @@
 
   function years(n: any) {
     if (n == null) return null;
-    const rounded = Math.round(Number(n) * 10) / 10;
-    return `${rounded} ${rounded === 1 ? "year" : "years"}`;
+    const rounded = Math.round(Number(n));
+    return Number.isFinite(rounded) ? `${rounded} ${rounded === 1 ? "year" : "years"}` : null;
   }
 
   const { dialCode, splitInternational, DIAL_COUNTRIES } = globalThis.JobHuntPhone;
@@ -44,14 +44,18 @@
       const raw = /\b(?:expected|desired)\b/.test(l) ? prefs.expected_ctc
         : /\b(?:current|last drawn)\b/.test(l) ? prefs.current_ctc : null;
       const amount = Number(String(raw ?? "").replace(/,/g, ""));
-      return amount > 0 && Number.isFinite(amount) ? sure(amount / 100000) : null;
+      return amount > 0 && Number.isFinite(amount) ? sure(Math.round(amount / 100000)) : null;
     }
     const annualExpected = /\b(?:annual|yearly) (?:salary |compensation |pay )?expectations?\b/.test(l);
     const annualDrawn = /\b(?:last drawn|current) (?:annual|yearly) (?:salary|compensation|pay)\b/.test(l);
     if (annualExpected || annualDrawn) {
       const currency = /\b(INR|USD|EUR|GBP|SGD|AED|CAD|AUD)\b/i.exec(label)?.[1].toUpperCase();
       const prefs = profile.preferences;
-      return currency && currency === prefs?.currency ? sure(annualDrawn ? prefs.current_ctc : prefs.expected_ctc) : null;
+      if (!currency || currency !== prefs?.currency) return null;
+      const raw = annualDrawn ? prefs.current_ctc : prefs.expected_ctc;
+      if (raw == null || String(raw).trim() === "") return null;
+      const amount = Number(String(raw).replace(/,/g, ""));
+      return Number.isFinite(amount) ? sure(Math.round(amount)) : sure(raw);
     }
     if (/linkedin/.test(l)) return sure(link(/linkedin/i));
     if (/github/.test(l)) return sure(link(/github/i));

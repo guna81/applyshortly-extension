@@ -19,7 +19,7 @@ const FORM = `
     </fieldset>
   </form>`;
 
-function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), app = { title: "Engineer", company_name: "Acme" }, context, hello, launcherProfile, url = "https://jobs.example/apply", openPanel = true } = {}) {
+function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), app = { title: "Engineer", company_name: "Acme" }, context, hello, agentStatus, launcherProfile, panelPreference, url = "https://jobs.example/apply", openPanel = true } = {}) {
   const dom = new JSDOM(`<!doctype html><body>${form}</body>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
   const win = dom.window;
   win.CSS = { escape: (s) => String(s).replace(/["\\]/g, "\\$&") };
@@ -54,12 +54,13 @@ function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), ap
     suggest: (msg) => suggest(msg),
     report: () => null,
     autoApplied: () => false,
-    panelPreference: () => false,
+    panelPreference: panelPreference ?? (() => false),
     assist: (msg) => assist(msg),
     webSession: () => ({ connected: true }),
     openProfile: () => true,
     agentStart: () => ({ started: true, appId: 5 }),
     agentControl: () => true,
+    agentStatus: agentStatus ?? (() => null),
     launcherHideSite: () => true,
     launcherTurnOff: () => true,
   };
@@ -588,6 +589,21 @@ test("the panel starts compact and opens in full by itself only when the agent n
   page.win.close();
 });
 
+test("a booted run shows the compact panel while applying even if an earlier run was minimised", async () => {
+  const page = panelPage(() => null, {
+    openPanel: false,
+    panelPreference: () => true,
+    hello: () => ({ mode: "apply", appId: 5 }),
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
+  });
+  await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"] });
+  await tick(20);
+  assert.equal(page.shadow().querySelector(".pill"), null, "no floating button while applying");
+  assert.ok(page.shadow().querySelector(".p.compact"), "compact panel shown while applying");
+  page.win.close();
+});
+
 test("a click survives an agent update between press and release", async () => {
   const page = panelPage(() => null, {
     openPanel: false,
@@ -821,7 +837,7 @@ test("dropdowns are filled, values the site rejects are retried or flagged, and 
   page.start();
   await until(() => page.shadow()?.querySelector(".composer"), "panel");
 
-  assert.equal(doc.querySelector("#exp").value, "5.6");
+  assert.equal(doc.querySelector("#exp").value, "6");
   assert.equal(doc.querySelector("#notice").textContent, "30 days");
   assert.equal(doc.querySelector("#gender").textContent, "Gender*"); // nothing to answer it with
   const text = page.shadow().textContent;
@@ -2284,5 +2300,91 @@ test("rule-based fallback clears the composer draft after sending", async () => 
   input.dispatchEvent(new page.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await until(() => /use the Agent based form assistant/.test(page.shadow()?.textContent ?? ""), "fallback reply");
   assert.equal(page.shadow().querySelector(".composer-input").value, "", "composer draft cleared on fallback");
+  page.win.close();
+});
+
+test("submitting directly in an SPA form while the agent is waiting stops the agent and marks an untracked tab submitted", async () => {
+  const page = panelPage(() => null, {
+    form: '<form><label for="aws">How many years of AWS experience do you have?</label><input id="aws" required><button type="button">Submit</button></form>',
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: { full_name: "Ada Lovelace" }, app: null }),
+  });
+  page.start({ appId: null });
+  await until(() => page.sent.find((m) => m.type === "agentStart"), "agent start");
+  page.message({
+    type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: null, guarded_commands: true,
+    field_total: 10, field_answered: 9, log: ["Filled Generative AI experience."],
+    question: { kind: "question", text: "How many years of AWS experience do you have?" },
+  });
+  await until(() => /Needs you/.test(page.shadow()?.textContent ?? ""), "waiting panel");
+
+  // User finishes and submits directly in the page; the SPA renders a confirmation receipt.
+  page.win.document.body.innerHTML = '<h1>Your application has been submitted!</h1><p>You will get an email confirmation.</p>';
+  await until(() => page.sent.find((m) => m.type === "agentControl" && m.action === "stop"), "agent stop requested");
+  await until(() => /Application submitted ✓/.test(page.shadow()?.textContent ?? ""), "submitted headline");
+  assert.equal(page.shadow().querySelector(".composer-input"), null, "composer removed after submission");
+  assert.doesNotMatch(page.shadow().textContent, /Stop and take over/, "stop control removed after submission");
+
+  // The late stopped update from background.stop() must not overwrite the submitted state.
+  page.message({ type: "agentUpdate", status: "stopped", agent_engine: "ai_led", appId: null, guarded_commands: true, message: "Stopped. The form is yours to finish.", log: [] });
+  await tick(20);
+  assert.match(page.shadow().textContent, /Application submitted ✓/, "submitted state preserved after late stop update");
+  page.win.close();
+});
+
+test("submitting directly in an SPA form while the agent is waiting reports submitted for a tracked application", async () => {
+  const page = panelPage(() => null, {
+    form: '<form><label for="aws">AWS experience</label><input id="aws" required></form>',
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: { full_name: "Ada Lovelace" }, app: { id: 42 }, baseUrl: "https://app.example" }),
+  });
+  page.start({ appId: 42 });
+  await until(() => page.sent.find((m) => m.type === "agentStart"), "agent start");
+  page.message({
+    type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 42, guarded_commands: true,
+    question: { kind: "question", text: "How many years of AWS experience do you have?" },
+  });
+  await until(() => /Needs you/.test(page.shadow()?.textContent ?? ""), "waiting panel");
+
+  page.win.document.body.innerHTML = '<h1>Your application has been submitted!</h1>';
+  await until(() => page.sent.find((m) => m.type === "agentControl" && m.action === "stop"), "agent stopped");
+  await until(() => page.sent.find((m) => m.type === "report" && m.event?.event === "submitted" && m.event?.application_id === 42), "submitted reported");
+  await until(() => /Saved in ApplyShortly ✓/.test(page.shadow()?.textContent ?? ""), "tracked submitted headline");
+  page.win.close();
+});
+
+test("navigating to a confirmation page while the agent is waiting stops the agent instead of staying in Needs you", async () => {
+  const page = panelPage(() => null, {
+    form: '<h1>Your application has been submitted!</h1><p>You will get an email confirmation.</p>',
+    url: "https://smartapply.indeed.com/beta/indeedapply/form/post-apply",
+    hello: () => ({ appId: 77, mode: "agent" }),
+    agentStatus: () => ({
+      type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 77, guarded_commands: true,
+      question: { kind: "question", text: "How many years of AWS experience do you have?" },
+    }),
+  });
+  await until(() => page.sent.find((m) => m.type === "agentControl" && m.action === "stop"), "agent stopped on confirmation page");
+  await until(() => page.sent.find((m) => m.type === "report" && m.event?.event === "submitted" && m.event?.application_id === 77), "submitted reported");
+  await until(() => /Saved in ApplyShortly ✓/.test(page.shadow()?.textContent ?? ""), "submitted headline");
+  assert.doesNotMatch(page.shadow().textContent, /Needs you/, "no longer stuck in Needs you");
+  page.win.close();
+});
+
+test("a multi-step form with a 'Thank you for applying' header and active form inputs does not falsely stop the waiting agent", async () => {
+  const page = panelPage(() => null, {
+    form: '<form><label for="step1">Step 1</label><input id="step1" required></form>',
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: { full_name: "Ada Lovelace" }, app: { id: 5 } }),
+  });
+  page.start({ appId: 5 });
+  await until(() => page.sent.find((m) => m.type === "agentStart"), "agent start");
+  page.message({
+    type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, guarded_commands: true,
+    question: { kind: "question", text: "Step 1?" },
+  });
+  await until(() => /Needs you/.test(page.shadow()?.textContent ?? ""), "waiting panel");
+
+  page.win.document.body.innerHTML = '<h2>Thank you for applying to Acme</h2><form><label for="step2">Step 2</label><input id="step2" required></form>';
+  await tick(30);
+  assert.equal(page.sent.some((m) => m.type === "agentControl" && m.action === "stop"), false, "agent not stopped");
+  assert.equal(page.sent.some((m) => m.type === "report" && m.event?.event === "submitted"), false, "not marked submitted");
+  assert.match(page.shadow().textContent, /Needs you/, "remains in waiting state");
   page.win.close();
 });

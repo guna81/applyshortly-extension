@@ -103,6 +103,14 @@ function extractCurrency(text: string): string | null {
   return null;
 }
 
+function wholeNumber(raw: any): string | null {
+  if (raw == null) return null;
+  const cleaned = String(raw).replace(/,/g, "").trim();
+  if (!cleaned) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? String(Math.round(n)) : null;
+}
+
 function salaryRuleAnswer(rawLabel: string, rawAmount: any, prefs: any): string | null {
   if (rawAmount == null || String(rawAmount).trim() === "") return null;
   const labelCurrency = extractCurrency(rawLabel);
@@ -112,9 +120,9 @@ function salaryRuleAnswer(rawLabel: string, rawAmount: any, prefs: any): string 
   if (LPA_PAY.test(rawLabel)) {
     if (prefCurrency !== "INR") return null;
     const amount = Number(String(rawAmount).replace(/,/g, ""));
-    return amount > 0 && Number.isFinite(amount) ? String(amount / 100000) : null;
+    return amount > 0 && Number.isFinite(amount) ? String(Math.round(amount / 100000)) : null;
   }
-  return String(rawAmount);
+  return wholeNumber(rawAmount) ?? String(rawAmount).trim();
 }
 
 function matchSavedAnswer(el: any, profile: any): { answer: string; answer_id?: number } | null {
@@ -321,14 +329,16 @@ function matchProfileRule(el: any, profile: any, job: any, hasPhoneCountryField:
     && !/\bexperience\b.*\b(?:working\s+with|using|with|in|managing|building|leading|developing)\s+(?!(?:total|overall|your\s+career|this\s+field)\b)[a-z]/i.test(l)) {
     if (profile?.total_experience_years == null) return null;
     const yrs = Number(profile.total_experience_years);
+    if (!Number.isFinite(yrs)) return null;
     // Split Years/Months dropdowns (e.g. RippleHire "Total experience" with options 0..11 for months).
     if (Array.isArray(el.options) && el.options.length === 12
       && el.options.every((o: string, i: number) => o.trim() === String(i))) {
-      return Number.isFinite(yrs) ? String(Math.round((yrs - Math.floor(yrs)) * 12) % 12) : "0";
+      return String(Math.round((yrs - Math.floor(yrs)) * 12) % 12);
     }
-    return Number.isFinite(yrs) && Array.isArray(el.options) && el.options.length > 12 && el.options.every((o: string) => /^\d+$/.test(o.trim()))
-      ? String(Math.floor(yrs))
-      : String(profile.total_experience_years);
+    if (Array.isArray(el.options) && el.options.length > 0) {
+      return String(Math.floor(yrs));
+    }
+    return String(Math.round(yrs));
   }
   if (/\b(?:expected|desired)\s*(?:annual\s*)?(?:salary|ctc|compensation|pay)\b/.test(l)) {
     return salaryRuleAnswer(rawLabel, prefs.expected_ctc, prefs);
@@ -401,7 +411,8 @@ function buildActionForAnswer(el: any, answer: string, obs: any): any | null {
       return { type: "type", ref: el.ref, text: d.toISOString().slice(0, 10), label: `Fill ${el.name}` };
     }
   }
-  return { type: "type", ref: el.ref, text: answer, label: `Fill ${el.name}` };
+  const text = /^\s*-?\d+(?:,\d{3})*\.\d+\s*$/.test(answer) ? (wholeNumber(answer) ?? answer) : answer;
+  return { type: "type", ref: el.ref, text, label: `Fill ${el.name}` };
 }
 
 /** Local deterministic rules_led form planner (0 LLM calls). */
