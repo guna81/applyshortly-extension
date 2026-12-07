@@ -282,7 +282,7 @@
     }
   }
 
-  const loadResume = () => loadFile({ type: "resume" });
+  const loadResume = (appId: any) => loadFile({ type: "resume", appId });
   const loadCoverLetter = (appId: any) => loadFile({ type: "coverLetter", appId });
 
   function merge(previous: any[], next: any[]) {
@@ -320,7 +320,7 @@
         const job = pageJob();
         const [ctx, resume, coverLetter]: [any, any, any] = await Promise.all([
           send({ type: "context", appId, page: { title: job.title, company: job.company } }),
-          loadResume(),
+          loadResume(appId),
           loadCoverLetter(appId),
         ]);
         if (state) chat = newChat(); // another application; a fresh page keeps what the agent said

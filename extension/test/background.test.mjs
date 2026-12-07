@@ -14,7 +14,7 @@ import { completeTools } from "../src/shared/custom-ai.js";
 import { autoApplyUrl } from '../src/shared/bridge.js';
 import { webcrypto } from 'node:crypto';
 
-function harness({ autofillId = null, autoCode = null, claimed = false, blocked = false, revoked = false, accountRevoked = false, wrongState = false, wrongCallback = false, cancelExchange = false, configStatus = 200, invalidConfig = false, configNetworkError = false, signedOut = false, declined = false, noProfile = false, autopilotItem = null, reportFailures = 0, packagedOrigin = "http://localhost:3000", engine = "rules_led", customNegotiation = true, capabilityFailure = false, localPlanner = true } = {}) {
+function harness({ autofillId = null, autoCode = null, claimed = false, blocked = false, revoked = false, accountRevoked = false, wrongState = false, wrongCallback = false, cancelExchange = false, configStatus = 200, invalidConfig = false, configNetworkError = false, signedOut = false, declined = false, noProfile = false, autopilotItem = null, reportFailures = 0, packagedOrigin = "http://localhost:3000", engine = "rules_led", customNegotiation = true, capabilityFailure = false, localPlanner = true, appFiles = {}, profileFiles = {} } = {}) {
   const local = { baseUrl: 'http://localhost:3000', token: 'fixture-bearer', aiDrafts: false, extensionEngine: engine };
   const session = {};
   const access = [];
@@ -44,8 +44,10 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
     saveAIProvider(provider, body) { calls.push({ savedProvider: provider, body }); return { mode: "platform", configured: [{ provider, model: body.model }] }; }
     deleteAIProvider(provider) { calls.push({ deletedProvider: provider }); return { mode: "personal", provider, configured: [] }; }
     account() { if (accountRevoked) throw new BridgeError(401, 'Revoked'); return { name: 'Fixture', email: 'fixture@example.com', credits: 30, plan: "pro", billing_enabled: true, ai: { mode: 'platform' }, has_profile: !noProfile, contact_ready: !noProfile, resume_ready: !noProfile }; }
-    profile() { if (noProfile) throw new BridgeError(404, 'Profile not created yet'); return { full_name: 'Fixture' }; }
-    application(id) { if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return { id }; }
+    profile() { if (noProfile) throw new BridgeError(404, 'Profile not created yet'); return { full_name: 'Fixture', ...profileFiles }; }
+    resume(url) { calls.push({ file: url }); return Promise.resolve({ name: 'resume.pdf', type: 'application/pdf', base64: 'UkVT' }); }
+    coverLetter(url) { calls.push({ file: url }); return Promise.resolve(url.includes('missing') ? null : { name: 'Fixture_Cover_Letter.pdf', type: 'application/pdf', base64: 'Q0w=' }); }
+    async application(id) { if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return { id, ...appFiles }; }
     claimAutoApply(id, code) { calls.push({ claim: { id, code } }); return { auto_submit: claimed }; }
     lookup() { if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return null; }
     trackApplication(body) { calls.push({ tracked: body }); return { id: 91, title: body.title, status: 'saved' }; }
@@ -960,4 +962,45 @@ test('floating button is on by default, and hides on sites the user hid it on', 
   assert.equal((await h.send({ type: 'launcherTurnOff' }, site)).data, true);
   assert.equal(h.local.autoShowLauncher, false);
   assert.equal((await h.send({ type: 'hello', url: site.url }, site)).data.autoShowLauncher, false);
+});
+
+test('an application\'s own resume and cover letter files are uploaded before the profile\'s', async () => {
+  const profileFiles = { resume_url: '/api/extension/resume', cover_letter_url: '/api/extension/cover-letter' };
+  const files = (h) => h.calls.filter((c) => c.file).map((c) => c.file);
+  // The tab is filling application 7, as after Start.
+  const onApp = (h) => { h.session['tab:10'] = { appId: 7, origin: 'https://example.com', tracked: true }; return h; };
+
+  // No tailored files: the profile's are used, as before.
+  const plain = onApp(harness({ profileFiles }));
+  const first = await plain.send({ type: 'resume', appId: 7 }, plain.content);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.data.name, 'Fixture_Resume.pdf');
+  await plain.send({ type: 'coverLetter', appId: 7 }, plain.content);
+  assert.deepEqual(files(plain), ['/api/extension/resume', '/api/extension/cover-letter']);
+
+  // The tailored resume the user approved and the letter as a document, with the server's file names.
+  const appFiles = { cover_letter: 'Dear team', resume_url: '/api/extension/applications/7/resume', cover_letter_url: '/api/extension/applications/7/cover-letter' };
+  const tailored = onApp(harness({ profileFiles, appFiles }));
+  assert.equal((await tailored.send({ type: 'resume', appId: 7 }, tailored.content)).data.name, 'resume.pdf');
+  assert.equal((await tailored.send({ type: 'coverLetter', appId: 7 }, tailored.content)).data.name, 'Fixture_Cover_Letter.pdf');
+  assert.deepEqual(files(tailored), ['/api/extension/applications/7/resume', '/api/extension/applications/7/cover-letter']);
+
+  // Another application's files are never handed to this tab.
+  assert.equal((await tailored.send({ type: 'resume', appId: 8 }, tailored.content)).ok, false);
+  assert.equal((await tailored.send({ type: 'coverLetter', appId: 8 }, tailored.content)).ok, false);
+
+  // Without an application (an untracked page) nothing changes.
+  const untracked = harness({ profileFiles, appFiles });
+  await untracked.send({ type: 'resume' }, untracked.content);
+  assert.deepEqual(files(untracked), ['/api/extension/resume']);
+
+  // An older server sends the letter's text but no cover_letter_url: it still goes up as .txt.
+  const older = onApp(harness({ profileFiles, appFiles: { cover_letter: 'Dear team' } }));
+  const letter = (await older.send({ type: 'coverLetter', appId: 7 }, older.content)).data;
+  assert.equal(letter.name, 'Fixture_Cover_Letter.txt');
+  assert.deepEqual(files(older), []);
+
+  // The document cannot be fetched: fall back to the text rather than upload nothing.
+  const failing = onApp(harness({ profileFiles, appFiles: { cover_letter: 'Dear team', cover_letter_url: '/api/extension/applications/7/missing' } }));
+  assert.equal((await failing.send({ type: 'coverLetter', appId: 7 }, failing.content)).data.name, 'Fixture_Cover_Letter.txt');
 });

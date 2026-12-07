@@ -572,12 +572,19 @@ async function pageSources() {
 const toBase64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 const fileStem = (name) => (name ?? "").trim().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
 
-/** The files an upload action asks for, fetched once per run. */
+/** The files an upload action asks for, fetched once per run. An application's own files
+ * (the tailored resume the user approved, its cover letter as a document) come first. */
 function agentFiles(p: any, app: any) {
   const cache: any = {};
   return async (kind: string) => {
     if (kind === "cover_letter") {
       const stem = fileStem(p.full_name);
+      if (app?.cover_letter_url) {
+        cache.appCoverLetter ??= (await bridge()).coverLetter(app.cover_letter_url);
+        const tailored = await cache.appCoverLetter;
+        if (tailored) return tailored;
+      }
+      // Older servers send no cover_letter_url: the letter's text goes up as a .txt file.
       if (app?.cover_letter) {
         return { name: `${stem ? `${stem}_` : ""}Cover_Letter.txt`, type: "text/plain", base64: toBase64(app.cover_letter) };
       }
@@ -594,6 +601,11 @@ function agentFiles(p: any, app: any) {
         return { name: `${stem ? `${stem}_` : ""}Cover_Letter.txt`, type: "text/plain", base64: toBase64(p.cover_letter) };
       }
       return null;
+    }
+    if (app?.resume_url) {
+      cache.appResume ??= (await bridge()).resume(app.resume_url);
+      const tailored = await cache.appResume;
+      if (tailored) return tailored;
     }
     if (!p.resume_url) return null;
     cache.resume ??= (await bridge()).resume(p.resume_url).then((r) => {
@@ -958,9 +970,10 @@ const handlers = {
   assist: async () => {
     throw new Error("Use the agent engine for AI assistance.");
   },
-  resume: async () => {
+  resume: async (msg: any) => {
     const p = await profile();
-    return p.resume_url ? (await bridge()).resume(p.resume_url) : null;
+    const app = msg?.appId != null ? await (await bridge()).application(msg.appId).catch(() => null) : null;
+    return agentFiles(p, app)("resume");
   },
   coverLetter: async (msg: any) => {
     const p = await profile();
@@ -1020,7 +1033,7 @@ const clip = (value: any, max: number) => (typeof value === "string" ? value.tri
 /** The page's job for drafting on an untracked page, trimmed to the API's limits; none without a title. */
 
 
-const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "report", "openOptions", "openProfile", "panelPreference", "panelPointer", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "launcherProfile", "launcherHideSite", "launcherTurnOff"]);
+const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "coverLetter", "report", "openOptions", "openProfile", "panelPreference", "panelPointer", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "launcherProfile", "launcherHideSite", "launcherTurnOff"]);
 
 async function dispatch(msg: any, sender: any) {
   await storageReady;
@@ -1031,7 +1044,8 @@ async function dispatch(msg: any, sender: any) {
   const extensionPage = ["src/ui/options.html", "src/ui/popup.html"].some((path) => senderBaseUrl === chrome.runtime.getURL(path));
   if (!extensionPage) {
     if (!sender.tab || !/^https?:/.test(sender.url ?? "") || !CONTENT_MESSAGES.has(msg.type)) throw new Error("Message not permitted.");
-    if (["context", "suggest", "assist", "report", "agentStart"].includes(msg.type)) {
+    // "resume" and "coverLetter" name an application to get its own files, so they are held to the tab's application too.
+    if (["context", "suggest", "assist", "report", "agentStart", "resume", "coverLetter"].includes(msg.type)) {
       const current = await getTab(sender.tab.id);
       const appId = msg.type === "report" ? msg.event?.application_id : (msg.appId ?? null);
       // A null id claims nothing (the handlers resolve the application from the page URL), so a stale

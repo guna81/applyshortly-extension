@@ -57,7 +57,11 @@ context.
    - preferences: notice period, CTC, work authorisation
    - the answer bank
    - `resume_url`
-4. `GET /applications/{id}` returns the tailored summary and cover letter, if they were generated
+4. `GET /applications/{id}` returns the tailored summary and cover letter, if they were generated.
+   It also returns `resume_url` (only when the user approved a tailored resume for this
+   application) and `cover_letter_url` (the cover letter as a PDF or DOCX file). Upload these
+   before the profile's `resume_url` / `cover_letter_url`; when they are absent (an older
+   server), the cover letter text is uploaded as a `.txt` file
    in the platform.
 5. For unknown questions, `POST /answers/suggest` answers from:
    - profile facts first

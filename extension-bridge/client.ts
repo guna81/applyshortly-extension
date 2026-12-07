@@ -69,6 +69,10 @@ export interface ExtensionApplication {
   apply_url: string | null;
   tailored_summary: string | null;
   cover_letter: string | null;
+  /** The tailored resume the user approved for this application; use it instead of the profile's resume_url. */
+  resume_url?: string | null;
+  /** This application's cover letter as a PDF or DOCX file. */
+  cover_letter_url?: string | null;
 }
 
 export interface FieldReport {
@@ -388,16 +392,18 @@ export class JobHuntBridge {
     return this.request("/api/extension/profile");
   }
 
-  async resume(): Promise<Blob> {
-    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/api/extension/resume`, {
+  /** The profile resume, or an application's own file when given its `resume_url`. */
+  async resume(resumeUrl: string = "/api/extension/resume"): Promise<Blob> {
+    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}${resumeUrl}`, {
       headers: { Authorization: `Bearer ${this.token}` },
     });
     if (!res.ok) throw new BridgeError(res.status, "No resume uploaded");
     return res.blob();
   }
 
-  async coverLetter(): Promise<Blob> {
-    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/api/extension/cover-letter`, {
+  /** The profile cover letter file, or an application's own file when given its `cover_letter_url`. */
+  async coverLetter(coverLetterUrl: string = "/api/extension/cover-letter"): Promise<Blob> {
+    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}${coverLetterUrl}`, {
       headers: { Authorization: `Bearer ${this.token}` },
     });
     if (!res.ok) throw new BridgeError(res.status, "No cover letter uploaded");

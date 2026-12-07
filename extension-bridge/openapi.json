@@ -2060,9 +2060,31 @@
             ],
             "title": "Cover Letter"
           },
+          "cover_letter_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Letter Url"
+          },
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "resume_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume Url"
           },
           "status": {
             "title": "Status",
@@ -3671,6 +3693,110 @@
           }
         },
         "summary": "Claim Auto Apply",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/cover-letter": {
+      "get": {
+        "description": "This application's cover letter as a PDF or DOCX file.",
+        "operationId": "extensionApplicationCoverLetter",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Application Cover Letter",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/resume": {
+      "get": {
+        "description": "The tailored resume the user approved for this application (404 when there is none:\nupload the profile resume instead).",
+        "operationId": "extensionApplicationResume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Application Resume",
         "tags": [
           "extension"
         ]
