@@ -18,7 +18,7 @@
     { "title": "Backend Engineer", "company": "Example Test Co", "start_date": "2020-03", "end_date": null, "is_current": true, "description": "Built and ran internal APIs (test data)." }
   ],
   "education": [
-    { "school": "Example Test University", "degree": "BSc Computer Science", "end_year": 2019 }
+    { "institution": "Example Test University", "degree": "BSc Computer Science", "end_year": 2019 }
   ],
   "preferences": {
     "notice_period_days": 30,

@@ -263,8 +263,8 @@ HOW IT WORKS
 
 1. Sign in at https://www.applyshortly.com and set up your profile and saved answers.
 2. Open a job application and start filling from the toolbar popup, press Alt+Shift+F,
-   or click the floating "Start applying" button that appears on job forms the extension
-   can partly fill from your profile (hide it per site from its menu, or turn it off in the popup).
+   or click the floating "Start applying" button that appears on detected job forms
+   (hide it per site from its menu, or turn it off in the popup).
 3. Review the answers and complete anything that needs your input. On supported forms,
    you can answer questions in the panel or request an AI draft.
 

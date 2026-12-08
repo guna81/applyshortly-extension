@@ -14,7 +14,7 @@ import { completeTools } from "../src/shared/custom-ai.js";
 import { autoApplyUrl } from '../src/shared/bridge.js';
 import { webcrypto } from 'node:crypto';
 
-function harness({ autofillId = null, autoCode = null, claimed = false, blocked = false, revoked = false, accountRevoked = false, wrongState = false, wrongCallback = false, cancelExchange = false, configStatus = 200, invalidConfig = false, configNetworkError = false, signedOut = false, declined = false, noProfile = false, autopilotItem = null, reportFailures = 0, packagedOrigin = "http://localhost:3000", engine = "rules_led", customNegotiation = true, capabilityFailure = false, localPlanner = true } = {}) {
+function harness({ autofillId = null, autoCode = null, claimed = false, blocked = false, revoked = false, accountRevoked = false, wrongState = false, wrongCallback = false, cancelExchange = false, configStatus = 200, invalidConfig = false, configNetworkError = false, signedOut = false, declined = false, noProfile = false, autopilotItem = null, reportFailures = 0, packagedOrigin = "http://localhost:3000", engine = "rules_led", customNegotiation = true, capabilityFailure = false, localPlanner = true, appFiles = {}, profileFiles = {} } = {}) {
   const local = { baseUrl: 'http://localhost:3000', token: 'fixture-bearer', aiDrafts: false, extensionEngine: engine };
   const session = {};
   const access = [];
@@ -22,11 +22,26 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
   const agentInstances = [];
   let listener;
   let alarmListener;
+  const storageListeners = [];
+  const openTabs = [
+    { id: 10, url: 'https://example.com/apply' },
+    { id: 21, url: 'https://www.acme.example/careers/1' },
+    { id: 22, url: 'https://acme.example/careers/2' },
+  ];
   const timers = [];
-  const area = (data) => ({
+  const area = (data, name) => ({
     setAccessLevel: async (value) => access.push(value.accessLevel),
     get: async (keys) => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((key) => key in data).map((key) => [key, data[key]])),
-    set: async (value) => Object.assign(data, value),
+    set: async (value) => {
+      const changes = {};
+      for (const [k, v] of Object.entries(value)) {
+        changes[k] = { oldValue: data[k], newValue: v };
+        data[k] = v;
+      }
+      if (name === 'local') {
+        for (const fn of storageListeners) fn(changes, 'local');
+      }
+    },
     remove: async (keys) => { for (const key of Array.isArray(keys) ? keys : [keys]) delete data[key]; },
     clear: async () => { for (const key of Object.keys(data)) delete data[key]; },
   });
@@ -44,8 +59,10 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
     saveAIProvider(provider, body) { calls.push({ savedProvider: provider, body }); return { mode: "platform", configured: [{ provider, model: body.model }] }; }
     deleteAIProvider(provider) { calls.push({ deletedProvider: provider }); return { mode: "personal", provider, configured: [] }; }
     account() { if (accountRevoked) throw new BridgeError(401, 'Revoked'); return { name: 'Fixture', email: 'fixture@example.com', credits: 30, plan: "pro", billing_enabled: true, ai: { mode: 'platform' }, has_profile: !noProfile, contact_ready: !noProfile, resume_ready: !noProfile }; }
-    profile() { if (noProfile) throw new BridgeError(404, 'Profile not created yet'); return { full_name: 'Fixture' }; }
-    application(id) { if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return { id }; }
+    profile() { if (noProfile) throw new BridgeError(404, 'Profile not created yet'); return { full_name: 'Fixture', ...profileFiles }; }
+    resume(url) { calls.push({ file: url }); return Promise.resolve({ name: 'resume.pdf', type: 'application/pdf', base64: 'UkVT' }); }
+    coverLetter(url) { calls.push({ file: url }); return Promise.resolve(url.includes('missing') ? null : { name: 'Fixture_Cover_Letter.pdf', type: 'application/pdf', base64: 'Q0w=' }); }
+    async application(id) { if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return { id, ...appFiles }; }
     claimAutoApply(id, code) { calls.push({ claim: { id, code } }); return { auto_submit: claimed }; }
     lookup() { if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return null; }
     trackApplication(body) { calls.push({ tracked: body }); return { id: 91, title: body.title, status: 'saved' }; }
@@ -66,7 +83,7 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
     stop() { this.stopped = true; calls.push('agentStop'); }
   }
   const chrome = {
-    storage: { local: area(local), session: area(session) }, runtime,
+    storage: { local: area(local, 'local'), session: area(session, 'session'), onChanged: { addListener: (fn) => { storageListeners.push(fn); } } }, runtime,
     permissions: { contains: async () => true },
     identity: {
       getRedirectURL: (path) => `https://fixture-extension.chromiumapp.org/${path}`,
@@ -79,7 +96,7 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
         return `${callback}?${new URLSearchParams({ ...answer, state: wrongState ? 'wrong-state' : params.get('state') })}`;
       },
     },
-    tabs: { get: async () => ({ title: 'Engineer at Acme' }), onRemoved: { addListener() {} }, create: async (value) => calls.push(value), remove: async (id) => calls.push({ removedTab: id }), sendMessage: async (tabId, message) => { calls.push({ tabMessage: { tabId, message } }); } },
+    tabs: { get: async () => ({ title: 'Engineer at Acme' }), query: (_q, cb) => cb(openTabs), onRemoved: { addListener() {} }, create: async (value) => calls.push(value), remove: async (id) => calls.push({ removedTab: id }), sendMessage: async (tabId, message) => { calls.push({ tabMessage: { tabId, message } }); } },
     alarms: { get: async () => undefined, create: (name, info) => calls.push({ alarm: name, info }), onAlarm: { addListener: (fn) => { alarmListener = fn; } } },
     windows: { create: async (options) => { calls.push({ window: options }); return { id: 99, tabs: [{ id: 55 }] }; } },
     commands: { onCommand: { addListener() {} } }, scripting: {},
@@ -106,7 +123,7 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
   const website = { id: runtime.id, url: `${packagedOrigin}/dashboard`, tab: { id: 11, url: `${packagedOrigin}/dashboard` } };
   const send = (msg, sender = ui) => new Promise((resolve) => listener(msg, sender, resolve));
   const alarm = () => alarmListener({ name: 'autopilot' });
-  return { local, session, calls, access, send, ui, content, website, alarm, timers, agentInstances };
+  return { local, session, calls, access, send, ui, content, website, alarm, timers, agentInstances, setLocal: chrome.storage.local.set };
 }
 
 test('agent handoff carries Auto apply once to the same tab, never through status replay', async () => {
@@ -942,13 +959,11 @@ test('floating button is on by default, and hides on sites the user hid it on', 
   // Never set: on.
   assert.equal((await h.send({ type: 'connectionSettings' })).data.autoShowLauncher, true);
   assert.equal((await h.send({ type: 'hello', url: site.url }, site)).data.autoShowLauncher, true);
-  assert.equal((await h.send({ type: 'launcherProfile' }, site)).data?.full_name, 'Fixture');
 
   // "Never show on acme.example" from the button's menu.
   assert.equal((await h.send({ type: 'launcherHideSite' }, site)).data, true);
   assert.equal(JSON.stringify(h.local.launcherHiddenSites), '["acme.example"]');
   assert.equal((await h.send({ type: 'hello', url: 'https://acme.example/careers/2' }, { ...site, url: 'https://acme.example/careers/2' })).data.autoShowLauncher, false);
-  assert.equal((await h.send({ type: 'launcherProfile' }, site)).data, null);
   assert.equal((await h.send({ type: 'hello', url: h.content.url }, h.content)).data.autoShowLauncher, true, 'other sites unaffected');
 
   // Only the settings page can clear the list; a page can only add to it or turn the button off.
@@ -960,4 +975,86 @@ test('floating button is on by default, and hides on sites the user hid it on', 
   assert.equal((await h.send({ type: 'launcherTurnOff' }, site)).data, true);
   assert.equal(h.local.autoShowLauncher, false);
   assert.equal((await h.send({ type: 'hello', url: site.url }, site)).data.autoShowLauncher, false);
+});
+
+test('floating button per-site hide syncs across open tabs and is preserved when toggling global switch', async () => {
+  const h = harness();
+  const site = { ...h.content, url: 'https://www.acme.example/careers/1', tab: { id: 21, url: 'https://www.acme.example/careers/1' } };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const lastSettingsByTab = () => {
+    const out = {};
+    for (const c of h.calls) {
+      if (c.tabMessage?.message?.type === 'settingsChanged') out[c.tabMessage.tabId] = c.tabMessage.message;
+    }
+    return out;
+  };
+
+  // Hiding acme.example broadcasts autoShowLauncher: false to both acme tabs and true to example.com.
+  await h.send({ type: 'launcherHideSite' }, site);
+  await flush();
+  assert.equal(lastSettingsByTab()[10].autoShowLauncher, true);
+  assert.equal(lastSettingsByTab()[21].autoShowLauncher, false);
+  assert.equal(lastSettingsByTab()[22].autoShowLauncher, false);
+
+  // Turning the global switch off and back on still keeps acme.example hidden.
+  h.calls.length = 0;
+  await h.send({ type: 'launcherTurnOff' }, site);
+  await flush();
+  assert.equal(lastSettingsByTab()[10].autoShowLauncher, false);
+  assert.equal(lastSettingsByTab()[21].autoShowLauncher, false);
+
+  h.calls.length = 0;
+  await h.setLocal({ autoShowLauncher: true });
+  await flush();
+  assert.equal(lastSettingsByTab()[10].autoShowLauncher, true, 'other sites turn back on');
+  assert.equal(lastSettingsByTab()[21].autoShowLauncher, false, 'hidden site stays hidden');
+  assert.equal(lastSettingsByTab()[22].autoShowLauncher, false, 'other tab on hidden site stays hidden');
+
+  // "Show everywhere" re-enables open tabs on previously hidden sites.
+  h.calls.length = 0;
+  await h.send({ type: 'launcherShowEverywhere' });
+  await flush();
+  assert.equal(lastSettingsByTab()[21].autoShowLauncher, true);
+  assert.equal(lastSettingsByTab()[22].autoShowLauncher, true);
+});
+
+test('an application\'s own resume and cover letter files are uploaded before the profile\'s', async () => {
+  const profileFiles = { resume_url: '/api/extension/resume', cover_letter_url: '/api/extension/cover-letter' };
+  const files = (h) => h.calls.filter((c) => c.file).map((c) => c.file);
+  // The tab is filling application 7, as after Start.
+  const onApp = (h) => { h.session['tab:10'] = { appId: 7, origin: 'https://example.com', tracked: true }; return h; };
+
+  // No tailored files: the profile's are used, as before.
+  const plain = onApp(harness({ profileFiles }));
+  const first = await plain.send({ type: 'resume', appId: 7 }, plain.content);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.data.name, 'Fixture_Resume.pdf');
+  await plain.send({ type: 'coverLetter', appId: 7 }, plain.content);
+  assert.deepEqual(files(plain), ['/api/extension/resume', '/api/extension/cover-letter']);
+
+  // The tailored resume the user approved and the letter as a document, with the server's file names.
+  const appFiles = { cover_letter: 'Dear team', resume_url: '/api/extension/applications/7/resume', cover_letter_url: '/api/extension/applications/7/cover-letter' };
+  const tailored = onApp(harness({ profileFiles, appFiles }));
+  assert.equal((await tailored.send({ type: 'resume', appId: 7 }, tailored.content)).data.name, 'resume.pdf');
+  assert.equal((await tailored.send({ type: 'coverLetter', appId: 7 }, tailored.content)).data.name, 'Fixture_Cover_Letter.pdf');
+  assert.deepEqual(files(tailored), ['/api/extension/applications/7/resume', '/api/extension/applications/7/cover-letter']);
+
+  // Another application's files are never handed to this tab.
+  assert.equal((await tailored.send({ type: 'resume', appId: 8 }, tailored.content)).ok, false);
+  assert.equal((await tailored.send({ type: 'coverLetter', appId: 8 }, tailored.content)).ok, false);
+
+  // Without an application (an untracked page) nothing changes.
+  const untracked = harness({ profileFiles, appFiles });
+  await untracked.send({ type: 'resume' }, untracked.content);
+  assert.deepEqual(files(untracked), ['/api/extension/resume']);
+
+  // An older server sends the letter's text but no cover_letter_url: it still goes up as .txt.
+  const older = onApp(harness({ profileFiles, appFiles: { cover_letter: 'Dear team' } }));
+  const letter = (await older.send({ type: 'coverLetter', appId: 7 }, older.content)).data;
+  assert.equal(letter.name, 'Fixture_Cover_Letter.txt');
+  assert.deepEqual(files(older), []);
+
+  // The document cannot be fetched: fall back to the text rather than upload nothing.
+  const failing = onApp(harness({ profileFiles, appFiles: { cover_letter: 'Dear team', cover_letter_url: '/api/extension/applications/7/missing' } }));
+  assert.equal((await failing.send({ type: 'coverLetter', appId: 7 }, failing.content)).data.name, 'Fixture_Cover_Letter.txt');
 });

@@ -149,17 +149,50 @@
   // The whole label must be one of these, so a question that only mentions "search" or "message" still counts.
   const NOISE_FIELD = /^\s*(?:search\b.{0,30}|keywords?|filters?|sort(?: by)?\b.{0,20}|type (?:your |a )?(?:message|answer|reply)|write a message|ask a question|newsletter\b.{0,30}|subscribe\b.{0,30})[\s.…:*]*$/i;
 
+  // Account, profile and settings pages often have contact/job fields or a resume upload,
+  // but are not an employer's application form (unless the path itself says /apply).
+  const ACCOUNT_URL = /\/(?:settings|preferences|account|my-account|profile|my-profile|edit-profile|billing|subscription)(?:\/|$)/i;
+  // Known ATS hosts commonly embedded in an iframe on company career pages.
+  const ATS_EMBED_HOST = /(?:^|\.)(?:(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io|jobs(?:\.eu)?\.lever\.co|jobs\.ashbyhq\.com|myworkdayjobs\.com|jobs\.smartrecruiters\.com|apply\.workable\.com|breezy\.hr|recruitee\.com|jobs\.jobvite\.com|icims\.com|taleo\.net|applytojob\.com|recruit\.zoho\.(?:com|eu|in|com\.au|jp)|ats\.rippling\.com|jobs\.gem\.com|pinpointhq\.com|teamtailor\.com)$/i;
+  const ATS_EMBED_URL = /https?:\/\/[^/]*(?:bamboohr\.com\/(?:careers|jobs)|personio\.(?:de|com)\/(?:job|apply))/i;
+  const ATS_BOARD_LIST = /\/embed\/job_board\b/i;
+  const FRAME_APPLY_HINT = /\b(job_app|apply|application|bewerb|gh_jid=|token=|position|opening)\b|\/jobs\/[^/?#]+/i;
+
+  function hasEmbeddedApplicationFrame(frames: any[], contextText: string): boolean {
+    if (!Array.isArray(frames) || !frames.length) return false;
+    const pageHasJob = JOB_CONTEXT.test(contextText);
+    const pageHasApply = APPLY_CONTEXT.test(contextText);
+    for (const frame of frames) {
+      const src = String(frame?.src ?? "").trim();
+      const title = String(frame?.title ?? "").trim();
+      const urlMatch = src.match(/^https?:\/\/([^/?#:]+)(?::\d+)?([^?#]*)(\?[^#]*)?/i);
+      if (urlMatch) {
+        const [, host, path = "", search = ""] = urlMatch;
+        if (ATS_EMBED_HOST.test(host) || ATS_EMBED_URL.test(src)) {
+          // A bare Greenhouse job-board list embed without a job token is a listing, not a form.
+          if (ATS_BOARD_LIST.test(path) && !/[?&](?:token|gh_jid)=/i.test(search)) continue;
+          if (FRAME_APPLY_HINT.test(`${path}${search} ${title}`) || pageHasApply) return true;
+        }
+      }
+      const frameText = `${src} ${title}`;
+      if (APPLY_CONTEXT.test(frameText) && (pageHasJob || JOB_CONTEXT.test(title))) return true;
+    }
+    return false;
+  }
+
   /**
    * Whether a page currently displays a job application form, used only when the user enables
    * the optional floating "Start applying" launcher. Purely local — no network or AI calls.
    *
    * `fields` should be the fields that belong with the submit button (its form, when it has one).
-   * A resume/CV upload decides on its own; otherwise the page is scored and must reach 4 points,
-   * with at least two real fields and a sign that this is a job application: a job question, an
-   * upload, or "apply" on the button or in the address, title or heading.
+   * A resume/CV upload or an embedded ATS application iframe decides on its own; otherwise the
+   * page is scored and must reach 4 points, with at least two real fields and a sign that this
+   * is a job application: a job question, an upload, or "apply" on the button or in the address,
+   * title or heading.
    */
   function looksLikeApplicationForm({
     fields = [],
+    frames = [],
     pathname = "",
     title = "",
     hasSubmit = false,
@@ -168,6 +201,9 @@
     pageHeading = "",
   }: any = {}): boolean {
     if (loginWall(pathname, Boolean(passwordShown))) return false;
+    if (ACCOUNT_URL.test(pathname ?? "") && !APPLY_CONTEXT.test(pathname ?? "")) return false;
+    const contextText = `${pathname} ${title} ${pageHeading}`;
+    if (hasEmbeddedApplicationFrame(frames, contextText)) return true;
     if (!Array.isArray(fields) || !fields.length) return false;
     if (fields.some((f: any) => PAYMENT_FIELD.test(String(f?.label ?? "")))) return false;
 
@@ -193,7 +229,6 @@
     const jobFields = labels.filter((l) => JOB_FIELD.test(l)).length;
     const contactFields = entries.filter((f: any) => CONTACT_FIELD.test(String(f?.label ?? ""))).length;
     const hasUpload = real.some(isUpload);
-    const contextText = `${pathname} ${title} ${pageHeading}`;
     const applySubmit = APPLY_SUBMIT.test(submit);
     const applyContext = APPLY_CONTEXT.test(contextText);
     const applyButton = applySubmit || APPLY_WORD.test(submit);
