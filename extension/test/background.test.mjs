@@ -22,11 +22,26 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
   const agentInstances = [];
   let listener;
   let alarmListener;
+  const storageListeners = [];
+  const openTabs = [
+    { id: 10, url: 'https://example.com/apply' },
+    { id: 21, url: 'https://www.acme.example/careers/1' },
+    { id: 22, url: 'https://acme.example/careers/2' },
+  ];
   const timers = [];
-  const area = (data) => ({
+  const area = (data, name) => ({
     setAccessLevel: async (value) => access.push(value.accessLevel),
     get: async (keys) => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((key) => key in data).map((key) => [key, data[key]])),
-    set: async (value) => Object.assign(data, value),
+    set: async (value) => {
+      const changes = {};
+      for (const [k, v] of Object.entries(value)) {
+        changes[k] = { oldValue: data[k], newValue: v };
+        data[k] = v;
+      }
+      if (name === 'local') {
+        for (const fn of storageListeners) fn(changes, 'local');
+      }
+    },
     remove: async (keys) => { for (const key of Array.isArray(keys) ? keys : [keys]) delete data[key]; },
     clear: async () => { for (const key of Object.keys(data)) delete data[key]; },
   });
@@ -68,7 +83,7 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
     stop() { this.stopped = true; calls.push('agentStop'); }
   }
   const chrome = {
-    storage: { local: area(local), session: area(session) }, runtime,
+    storage: { local: area(local, 'local'), session: area(session, 'session'), onChanged: { addListener: (fn) => { storageListeners.push(fn); } } }, runtime,
     permissions: { contains: async () => true },
     identity: {
       getRedirectURL: (path) => `https://fixture-extension.chromiumapp.org/${path}`,
@@ -81,7 +96,7 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
         return `${callback}?${new URLSearchParams({ ...answer, state: wrongState ? 'wrong-state' : params.get('state') })}`;
       },
     },
-    tabs: { get: async () => ({ title: 'Engineer at Acme' }), onRemoved: { addListener() {} }, create: async (value) => calls.push(value), remove: async (id) => calls.push({ removedTab: id }), sendMessage: async (tabId, message) => { calls.push({ tabMessage: { tabId, message } }); } },
+    tabs: { get: async () => ({ title: 'Engineer at Acme' }), query: (_q, cb) => cb(openTabs), onRemoved: { addListener() {} }, create: async (value) => calls.push(value), remove: async (id) => calls.push({ removedTab: id }), sendMessage: async (tabId, message) => { calls.push({ tabMessage: { tabId, message } }); } },
     alarms: { get: async () => undefined, create: (name, info) => calls.push({ alarm: name, info }), onAlarm: { addListener: (fn) => { alarmListener = fn; } } },
     windows: { create: async (options) => { calls.push({ window: options }); return { id: 99, tabs: [{ id: 55 }] }; } },
     commands: { onCommand: { addListener() {} } }, scripting: {},
@@ -108,7 +123,7 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
   const website = { id: runtime.id, url: `${packagedOrigin}/dashboard`, tab: { id: 11, url: `${packagedOrigin}/dashboard` } };
   const send = (msg, sender = ui) => new Promise((resolve) => listener(msg, sender, resolve));
   const alarm = () => alarmListener({ name: 'autopilot' });
-  return { local, session, calls, access, send, ui, content, website, alarm, timers, agentInstances };
+  return { local, session, calls, access, send, ui, content, website, alarm, timers, agentInstances, setLocal: chrome.storage.local.set };
 }
 
 test('agent handoff carries Auto apply once to the same tab, never through status replay', async () => {
@@ -944,13 +959,11 @@ test('floating button is on by default, and hides on sites the user hid it on', 
   // Never set: on.
   assert.equal((await h.send({ type: 'connectionSettings' })).data.autoShowLauncher, true);
   assert.equal((await h.send({ type: 'hello', url: site.url }, site)).data.autoShowLauncher, true);
-  assert.equal((await h.send({ type: 'launcherProfile' }, site)).data?.full_name, 'Fixture');
 
   // "Never show on acme.example" from the button's menu.
   assert.equal((await h.send({ type: 'launcherHideSite' }, site)).data, true);
   assert.equal(JSON.stringify(h.local.launcherHiddenSites), '["acme.example"]');
   assert.equal((await h.send({ type: 'hello', url: 'https://acme.example/careers/2' }, { ...site, url: 'https://acme.example/careers/2' })).data.autoShowLauncher, false);
-  assert.equal((await h.send({ type: 'launcherProfile' }, site)).data, null);
   assert.equal((await h.send({ type: 'hello', url: h.content.url }, h.content)).data.autoShowLauncher, true, 'other sites unaffected');
 
   // Only the settings page can clear the list; a page can only add to it or turn the button off.
@@ -962,6 +975,47 @@ test('floating button is on by default, and hides on sites the user hid it on', 
   assert.equal((await h.send({ type: 'launcherTurnOff' }, site)).data, true);
   assert.equal(h.local.autoShowLauncher, false);
   assert.equal((await h.send({ type: 'hello', url: site.url }, site)).data.autoShowLauncher, false);
+});
+
+test('floating button per-site hide syncs across open tabs and is preserved when toggling global switch', async () => {
+  const h = harness();
+  const site = { ...h.content, url: 'https://www.acme.example/careers/1', tab: { id: 21, url: 'https://www.acme.example/careers/1' } };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const lastSettingsByTab = () => {
+    const out = {};
+    for (const c of h.calls) {
+      if (c.tabMessage?.message?.type === 'settingsChanged') out[c.tabMessage.tabId] = c.tabMessage.message;
+    }
+    return out;
+  };
+
+  // Hiding acme.example broadcasts autoShowLauncher: false to both acme tabs and true to example.com.
+  await h.send({ type: 'launcherHideSite' }, site);
+  await flush();
+  assert.equal(lastSettingsByTab()[10].autoShowLauncher, true);
+  assert.equal(lastSettingsByTab()[21].autoShowLauncher, false);
+  assert.equal(lastSettingsByTab()[22].autoShowLauncher, false);
+
+  // Turning the global switch off and back on still keeps acme.example hidden.
+  h.calls.length = 0;
+  await h.send({ type: 'launcherTurnOff' }, site);
+  await flush();
+  assert.equal(lastSettingsByTab()[10].autoShowLauncher, false);
+  assert.equal(lastSettingsByTab()[21].autoShowLauncher, false);
+
+  h.calls.length = 0;
+  await h.setLocal({ autoShowLauncher: true });
+  await flush();
+  assert.equal(lastSettingsByTab()[10].autoShowLauncher, true, 'other sites turn back on');
+  assert.equal(lastSettingsByTab()[21].autoShowLauncher, false, 'hidden site stays hidden');
+  assert.equal(lastSettingsByTab()[22].autoShowLauncher, false, 'other tab on hidden site stays hidden');
+
+  // "Show everywhere" re-enables open tabs on previously hidden sites.
+  h.calls.length = 0;
+  await h.send({ type: 'launcherShowEverywhere' });
+  await flush();
+  assert.equal(lastSettingsByTab()[21].autoShowLauncher, true);
+  assert.equal(lastSettingsByTab()[22].autoShowLauncher, true);
 });
 
 test('an application\'s own resume and cover letter files are uploaded before the profile\'s', async () => {

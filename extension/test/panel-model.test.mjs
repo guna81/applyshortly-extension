@@ -459,6 +459,79 @@ test("looksLikeApplicationForm needs a job signal, keeps real questions and read
   }), false, "inbox checkbox list with hidden file input is not a job application");
 });
 
+test("looksLikeApplicationForm detects embedded ATS iframes and ignores profile/settings pages", () => {
+  assert.equal(P.looksLikeApplicationForm({
+    fields: [],
+    frames: [{ src: "https://boards.greenhouse.io/embed/job_app?for=acme&token=12345", title: "" }],
+    pathname: "/careers/engineer",
+    title: "Software Engineer - Acme",
+  }), true, "Greenhouse embedded application iframe");
+  assert.equal(P.looksLikeApplicationForm({
+    fields: [],
+    frames: [{ src: "https://boards.greenhouse.io/embed/job_board?for=acme", title: "Open positions" }],
+    pathname: "/careers",
+    title: "Careers at Acme",
+  }), false, "Greenhouse job-board list iframe without a job token is not a form");
+  assert.equal(P.looksLikeApplicationForm({
+    fields: [],
+    frames: [{ src: "https://jobs.lever.co/acme/abc-123/apply", title: "" }],
+    pathname: "/careers",
+  }), true, "Lever embedded application iframe");
+  assert.equal(P.looksLikeApplicationForm({
+    fields: [],
+    frames: [{ src: "https://jobs.ashbyhq.com/acme/abc-123/application", title: "" }],
+    pathname: "/careers",
+  }), true, "Ashby embedded application iframe");
+  assert.equal(P.looksLikeApplicationForm({
+    fields: [],
+    frames: [{ src: "https://docs.google.com/forms/d/e/1FAIpQL/viewform", title: "Software Engineer Application" }],
+    pathname: "/careers/engineer",
+    title: "Careers",
+  }), true, "Google Form iframe with application title on a careers page");
+  assert.equal(P.looksLikeApplicationForm({
+    fields: [],
+    frames: [{ src: "https://docs.google.com/forms/d/e/1FAIpQL/viewform", title: "Reader feedback" }],
+    pathname: "/blog/post",
+    title: "Blog",
+  }), false, "generic embedded Google Form on a non-job page");
+  assert.equal(P.looksLikeApplicationForm({
+    fields: [],
+    frames: [{ src: "https://www.youtube.com/embed/abc", title: "Company culture" }],
+    pathname: "/careers/engineer",
+    title: "Careers",
+  }), false, "unrelated video iframe on a careers page");
+
+  // Profile / account / settings pages are excluded even with contact/job fields or a resume upload.
+  const profileFields = [
+    { kind: "text", label: "First name" },
+    { kind: "text", label: "Last name" },
+    { kind: "text", label: "Current title" },
+    { kind: "text", label: "Notice period" },
+    { kind: "file", label: "Resume" },
+  ];
+  assert.equal(P.looksLikeApplicationForm({
+    fields: profileFields,
+    pathname: "/profile/edit",
+    title: "Edit Profile - Jobs",
+    hasSubmit: true,
+    submitText: "Save",
+  }), false, "profile edit page is excluded");
+  assert.equal(P.looksLikeApplicationForm({
+    fields: profileFields,
+    pathname: "/account/settings",
+    title: "Account Settings",
+    hasSubmit: true,
+    submitText: "Save",
+  }), false, "account settings page is excluded");
+  assert.equal(P.looksLikeApplicationForm({
+    fields: profileFields,
+    pathname: "/jobs/123/apply/profile",
+    title: "Apply for Engineer",
+    hasSubmit: true,
+    submitText: "Continue",
+  }), true, "application step whose path includes /apply/profile is still allowed");
+});
+
 test("isGenericJobTitle identifies wizard step titles and keeps real job titles", () => {
   assert.equal(P.isGenericJobTitle("Answer Screener Questions from the employer | Indeed.co.uk"), true);
   assert.equal(P.isGenericJobTitle("Add a resume for the employer | Indeed.co.uk"), true);

@@ -980,7 +980,6 @@
       const all = F.collectFields(document);
       const submitBtn = F.findSubmitButton(document, all, { includeDisabled: true });
       const submitText = submitBtn ? F.cleanLabel(submitBtn.getAttribute("aria-label") || (submitBtn.tagName === "INPUT" ? submitBtn.value : submitBtn.textContent)) : "";
-      const pageHeading = F.cleanLabel(document.querySelector("h1, h2")?.textContent ?? "");
       const passwordShown = [...document.querySelectorAll("input[type=password]")].some((el) => !isHidden(el));
       // Count only the boxes that belong with the submit button, when it sits in a form that holds
       // most of the page's boxes. A footer newsletter form must not hide a form built from plain divs.
@@ -994,13 +993,30 @@
       };
       const formFields = form ? all.filter((f) => inForm(f.el)) : [];
       const scoped = formFields.length >= 2 && formFields.length * 2 >= all.length ? formFields : all;
+      // Prefer the active dialog or form's own heading over a navbar/site h1.
+      const dialog = (form ?? scoped[0]?.el)?.closest?.('[role="dialog"], [aria-modal="true"], dialog[open]') ?? null;
+      const headingRoot = dialog ?? form ?? document;
+      const headingEl = headingRoot.querySelector?.('h1, h2, [role="heading"]') ?? document.querySelector("h1, h2");
+      const pageHeading = F.cleanLabel(headingEl?.textContent ?? "");
       const fields = scoped.map((f) => ({
         kind: f.kind,
         label: f.label,
         search: Boolean(f.el?.closest?.('[role="searchbox"], [role="search"], form[role="search"]')),
       }));
+      const frames = [...document.querySelectorAll("iframe")]
+        .filter((f) => {
+          if (isHidden(f)) return false;
+          const r = f.getBoundingClientRect();
+          return r.width >= 300 && r.height >= 200;
+        })
+        .map((f) => ({
+          src: String(f.getAttribute("src") || ""),
+          title: F.cleanLabel(f.getAttribute("title") || f.getAttribute("aria-label") || ""),
+        }))
+        .filter((f) => f.src || f.title);
       return P.looksLikeApplicationForm({
         fields,
+        frames,
         pathname: location.pathname,
         title: document.title,
         hasSubmit: Boolean(submitBtn),
@@ -1013,46 +1029,10 @@
     }
   }
 
-  // The launcher shows only when the rule engine could fill at least this many fields from the
-  // profile, or could upload the profile's resume (the first step of many applications is only
-  // that). Nothing is filled here; this only counts.
-  const LAUNCHER_MIN_FILLABLE = 2;
-  let launcherProfile: Promise<any> | null = null;
-  let launcherChecking = false;
-
-  function fillableCount(profile: any) {
-    const R = (globalThis as any).JobHuntProfile;
-    const fields = F.collectFields(document);
-    const fileFields = fields.filter((f) => f.kind === "file");
-    let count = 0;
-    for (const f of fields) {
-      if (f.kind === "file") {
-        if (profile.resume_url && isResumeInput(f, fileFields)) return LAUNCHER_MIN_FILLABLE;
-      } else if (["text", "select", "radio", "dropdown"].includes(f.kind) && f.label && F.isEmpty(f)) {
-        try { if (R.profileAnswer(f.label, profile)) count++; } catch { /* unreadable label */ }
-      }
-      if (count >= LAUNCHER_MIN_FILLABLE) break;
-    }
-    return count;
-  }
-
-  async function maybeShowLauncher() {
+  function maybeShowLauncher() {
     if (!chrome.runtime?.id) { stopAutoDetect(); return; }
-    if (!autoShowLauncherOn || !allowAutoDetect || state || agent || launcherShown || launcherChecking || launcherDismissedUrl === location.href) return;
+    if (!autoShowLauncherOn || !allowAutoDetect || state || agent || launcherShown || launcherDismissedUrl === location.href) return;
     if (!pageApplicationCheck()) return;
-    const href = location.href;
-    launcherChecking = true;
-    let profile: any = null;
-    try {
-      // One profile lookup per page load (again after the setting changes), not one per check.
-      launcherProfile ??= send({ type: "launcherProfile" }).catch(() => null);
-      profile = await launcherProfile;
-    } finally {
-      launcherChecking = false;
-    }
-    if (!profile || location.href !== href) return;
-    if (!autoShowLauncherOn || state || agent || launcherShown || launcherDismissedUrl === location.href) return;
-    if (fillableCount(profile) < LAUNCHER_MIN_FILLABLE) return;
     launcherShown = true;
     stopAutoDetect();
     void panel.showLauncher();
@@ -1252,7 +1232,6 @@
   function applySettingPatch(patch: { autoShowLauncher?: boolean; autoApply?: boolean }) {
     if ("autoShowLauncher" in patch) {
       autoShowLauncherOn = allowAutoDetect && patch.autoShowLauncher === true;
-      launcherProfile = null;
       if (!autoShowLauncherOn) {
         stopAutoDetect();
         launcherShown = false;

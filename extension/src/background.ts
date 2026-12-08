@@ -23,15 +23,21 @@ try {
     for (const key of (["fillOptional", "aiDrafts", "autoApply"] as const)) {
       if (key in changes) liveSwitches[key] = key === "autoApply" ? changes[key].newValue === true : changes[key].newValue !== false;
     }
-    if ("autoShowLauncher" in changes || "autoApply" in changes) {
-      const patch: Record<string, boolean> = {};
-      if ("autoShowLauncher" in changes) patch.autoShowLauncher = changes.autoShowLauncher.newValue !== false;
-      if ("autoApply" in changes) patch.autoApply = changes.autoApply.newValue === true;
-      chrome.tabs?.query?.({ url: ["http://*/*", "https://*/*"] }, (tabs) => {
-        for (const tab of tabs ?? []) {
-          if (tab.id != null) void chrome.tabs.sendMessage(tab.id, { type: "settingsChanged", ...patch }).catch(() => {});
-        }
-      });
+    if ("autoShowLauncher" in changes || "launcherHiddenSites" in changes || "autoApply" in changes) {
+      const launcherChanged = "autoShowLauncher" in changes || "launcherHiddenSites" in changes;
+      const autoApplyChanged = "autoApply" in changes;
+      const autoApplyVal = autoApplyChanged ? changes.autoApply.newValue === true : undefined;
+      void settings().then((s) => {
+        chrome.tabs?.query?.({ url: ["http://*/*", "https://*/*"] }, (tabs) => {
+          for (const tab of tabs ?? []) {
+            if (tab.id == null) continue;
+            const patch: Record<string, boolean> = {};
+            if (launcherChanged) patch.autoShowLauncher = launcherOn(s, tab.url ?? "");
+            if (autoApplyChanged) patch.autoApply = autoApplyVal as boolean;
+            void chrome.tabs.sendMessage(tab.id, { type: "settingsChanged", ...patch }).catch(() => {});
+          }
+        });
+      }).catch(() => {});
     }
   });
 } catch { /* no storage events: the value at the start of the run stands */ }
@@ -935,14 +941,6 @@ const handlers = {
     msg.autoSubmit === true,
   ),
   context: (msg, sender) => context(msg.appId ?? null, sender.tab?.id, sender.url, msg.page),
-  // The floating launcher's check: can the rule engine answer enough of this form from the profile?
-  // Read-only (no application is tracked), and only while the user has the launcher turned on.
-  launcherProfile: async (_msg: any, sender: any) => {
-    if (!fromPage(sender)) return null;
-    const s = await settings();
-    if (!s.token || !launcherOn(s, sender.url)) return null;
-    return profile().catch(() => null);
-  },
   // The floating button's menu: never show it on this site, or turn it off everywhere.
   launcherHideSite: async (_msg: any, sender: any) => {
     if (!fromPage(sender)) return false;
@@ -1033,7 +1031,7 @@ const clip = (value: any, max: number) => (typeof value === "string" ? value.tri
 /** The page's job for drafting on an untracked page, trimmed to the API's limits; none without a title. */
 
 
-const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "coverLetter", "report", "openOptions", "openProfile", "panelPreference", "panelPointer", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "launcherProfile", "launcherHideSite", "launcherTurnOff"]);
+const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "coverLetter", "report", "openOptions", "openProfile", "panelPreference", "panelPointer", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "launcherHideSite", "launcherTurnOff"]);
 
 async function dispatch(msg: any, sender: any) {
   await storageReady;
