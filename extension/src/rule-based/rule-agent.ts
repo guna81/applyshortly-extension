@@ -309,14 +309,28 @@ function matchProfileRule(el: any, profile: any, job: any, hasPhoneCountryField:
   if (/\bgithub\b/.test(l)) return link(/github/i);
   if (/\bportfolio\b|\bpersonal\s*(?:web)?site\b|^website\b/.test(l)) return link(/portfolio|website|^https?:\/\/(?!.*(?:linkedin|github))/i);
 
-  // Location / Country.
+  // Address / Location / Country.
   const loc = String(profile?.location ?? "").trim();
   const locParts = loc.split(",").map((s) => s.trim()).filter(Boolean);
-  if (/^country\b|\bcountry of residence\b|\bcurrent country\b/.test(cleanL)) {
-    return locParts.length >= 2 ? locParts[locParts.length - 1] : loc || null;
+  const streetAddress = String(profile?.street_address ?? "").trim();
+  const profileCity = String(profile?.city ?? "").trim();
+  const profileState = String(profile?.state ?? "").trim();
+  const profilePostal = String(profile?.postal_code ?? "").trim();
+  const profileCountry = String(profile?.country ?? "").trim();
+  if (/\baddress\s*line\s*1\b|\bstreet\s*address\b|^address\s*1\b|^(?:current |mailing |home |residential )?address$/.test(cleanL)) {
+    return streetAddress || null;
   }
-  if (/\bcurrent\s*city\b|^city\b/.test(cleanL)) {
-    return locParts[0] || loc || null;
+  if (/^(?:current |mailing |home |residential )?(?:state|province|state\s*\/\s*province|state\s*\/\s*region|state\s*or\s*province)$/.test(cleanL)) {
+    return profileState || null;
+  }
+  if (/\b(?:(?:postal|zip)\s*(?:code)?|pin\s*code)\b|\bzipcode\b|\bpostcode\b/.test(cleanL)) {
+    return profilePostal || null;
+  }
+  if (/^country\b|\bcountry of residence\b|\bcurrent country\b/.test(cleanL)) {
+    return profileCountry || (locParts.length >= 2 ? locParts[locParts.length - 1] : loc) || null;
+  }
+  if (/^(?:current |mailing |home |residential )?city$/.test(cleanL)) {
+    return profileCity || locParts[0] || loc || null;
   }
   if (/^(?:your\s+|current\s+)?(?:location|city)(?:\s*\([^)]*\))?$/.test(cleanL)
     || /\b(?:current\s+location|your\s+location|where are you (?:currently )?(?:based|located)|location\s*\(city\)|city\s*\/\s*state|city,\s*state)\b/.test(l)) {

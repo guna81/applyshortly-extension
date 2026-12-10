@@ -1174,6 +1174,12 @@ export class Agent {
           wantScreenshot = true;
           continue;
         }
+        if (res.status === "already_applied") {
+          this.status = "submitted";
+          this.emit();
+          await this.report("submitted", res, this.url);
+          break;
+        }
         if (res.status === "failed") {
           this.status = "failed";
           this.emit();

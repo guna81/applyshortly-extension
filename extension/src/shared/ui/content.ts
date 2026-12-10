@@ -540,9 +540,25 @@
       panel.agent(true);
       return;
     }
+    if (next.status === "submitted") {
+      submittedReported = true;
+      const text = next.message || "This site confirms your application has already been submitted.";
+      const tail = chat.lines.at(-1);
+      if (tail?.step && next.message && text.includes(next.message)) {
+        const parts = (tail.parts ?? [tail.text]).filter((part) => part !== next.message);
+        if (parts.length) { tail.parts = parts; tail.text = parts.join("\n"); } else chat.lines.pop();
+      }
+      if (chat.lines.at(-1)?.text !== text) {
+        chat.lines.push({ role: "assistant", local: true, text, choices: [] });
+      }
+      if (state) { state.readiness = null; state.captchaPending = false; }
+      else if (next.appId != null) state = { appId: next.appId, ctx: null, results: [] };
+      panel.idle();
+      return;
+    }
     if (!["ready", "failed", "stopped"].includes(next.status)) {
       // The agent is working again: what it reported at the last "ready" no longer holds.
-      if (state) { state.readiness = null; state.captchaPending = false; }
+      if (state) { state.readiness = null; state.captchaPending = false; state.postingGone = false; }
       panel.agent(previous == null);
       return;
     }
@@ -558,7 +574,7 @@
     }
     const refreshed = await run(state?.appId ?? next.appId ?? null, { quiet: true });
     // The panel's scan covers this document only; keep the agent's frame-aware view beside it.
-    if (state) { state.readiness = next.status === "ready" ? next.readiness ?? null : null; state.captchaPending = next.status === "ready" && next.captchaPending === true; }
+    if (state) { state.postingGone = gone; state.readiness = next.status === "ready" ? next.readiness ?? null : null; state.captchaPending = next.status === "ready" && next.captchaPending === true; }
     const required = P.missingRequired(state?.results ?? [], next.readiness);
     const missingNote = next.status === "ready" && required.count ? P.readinessNote({
       missing: [...required.local.map((r) => ({ name: r.field.label })), ...required.extra],
@@ -589,7 +605,7 @@
     // act on the page directly, as they do without an agent. Sent to the agent they would arrive as a
     // read-only chat question and nothing would be ticked.
     const finishedChip = agent?.agent_engine !== "ai_led" && agent?.status === "ready" && P.LOCAL_REPLIES.includes(message);
-    if (agent && !["failed", "stopped"].includes(agent.status) && !finishedChip) {
+    if (agent && !["failed", "stopped", "submitted"].includes(agent.status) && !finishedChip) {
       // The chips on the agent's own question/blocker are the panel's: "Draft it for me" drafts,
       // "I'll fill it on the page" / "Leave it blank" skips, and "Continue" resumes a blocker/click handoff.
       if (agent.status === "waiting" && (
@@ -816,7 +832,7 @@
     const appId = state?.appId ?? agent?.appId ?? null;
     if (appId == null && !agentActive()) return;
     submittedReported = true;
-    if (agent && !["stopped", "failed"].includes(agent.status)) {
+    if (agent && !["stopped", "failed", "submitted"].includes(agent.status)) {
       agent = { ...agent, status: "stopped", question: null };
       void send({ type: "agentControl", action: "stop" }).catch(() => {});
     }
@@ -1210,7 +1226,7 @@
   function keepRunAlive() {
     if (keepAliveTimer) return;
     keepAliveTimer = setInterval(() => {
-      if (!agent || ["failed", "stopped"].includes(agent.status) || !chrome.runtime?.id) {
+      if (!agent || ["failed", "stopped", "submitted"].includes(agent.status) || !chrome.runtime?.id) {
         clearInterval(keepAliveTimer);
         keepAliveTimer = null;
         return;

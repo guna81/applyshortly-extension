@@ -17,7 +17,7 @@ const call = (name, args = {}) => {
 const scripted = (...replies) => {
   const seen = [];
   const request = async (config, messages, maxTokens, look) => { seen.push({ messages, look }); const reply = replies.shift(); if (!reply) throw new Error("the script ran out of replies"); if (reply.tool_calls?.length) {
-    const terminal = reply.tool_calls.find((c) => ["ask_user", "done", "posting_gone", "sign_in_required"].includes(c.name));
+    const terminal = reply.tool_calls.find((c) => ["ask_user", "done", "posting_gone", "already_applied", "sign_in_required"].includes(c.name));
     reply.text = JSON.stringify(terminal?.fixtureResult ?? { message: reply.text || "Working on the form.", actions: [] });
   }
   return reply; };
@@ -976,4 +976,14 @@ test("user_reply asking to edit a different field does not record an answer on t
   const reasked = await step(body(nextObs, { results: [{ index: 0, command_id: id, ok: true, result: { verified: true, value_after: "26000" } }] }));
   assert.equal(reasked.status, "ask_user");
   assert.equal(reasked.question.ref, "e1");
+});
+
+test("already_applied ends the run with status already_applied and preserves its reason", async () => {
+  const { request } = scripted({
+    tool_calls: [{ name: "already_applied", arguments: { reason: "The site confirms you have already applied to this role." } }],
+  });
+  const step = make(request);
+  const plan = await step(body(observation([], { text: "You have already applied to this position." })));
+  assert.equal(plan.status, "already_applied");
+  assert.equal(plan.message, "The site confirms you have already applied to this role.");
 });

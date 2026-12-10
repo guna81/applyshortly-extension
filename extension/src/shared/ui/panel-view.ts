@@ -563,6 +563,7 @@
     const AGENT_LIVE = ["starting", "running", "waiting", "paused"];
     const agentLive = () => Boolean(ctl.agent && AGENT_LIVE.includes(ctl.agent.status));
     const agentBusy = () => agentLive() && ctl.agent.status !== "waiting";
+    const isPostingGone = () => Boolean(ctl.state?.postingGone || (ctl.agent?.status === "failed" && ctl.agent?.failure_code === "posting_gone"));
 
     /** Headline, count and progress bar. Until the form has been read there is no total to show, so the bar animates instead. */
     function heroSection(summary, results) {
@@ -571,10 +572,12 @@
       const paused = agent?.status === "paused";
       const busy = agentBusy() && !paused;
       const completed = agent?.status === "ready";
+      const postingGone = isPostingGone();
       const missing = completed ? P.missingRequired(results, ctl.state?.readiness ?? agent?.readiness).count : 0;
       const full = ctl.submittedReported || (!missing && summary.progress >= 1);
       const trackedSubmitted = ctl.submittedReported && ctl.state?.appId != null;
       const headline = ctl.submittedReported ? (trackedSubmitted ? "Saved in ApplyShortly ✓" : "Application submitted ✓")
+        : postingGone ? "Posting closed"
         : agent && ["stopped", "failed"].includes(agent.status) ? "Stopped: review the form"
         : missing ? `${missing} required ${missing === 1 ? "answer" : "answers"} needed`
         : completed ? "Ready for your review"
@@ -592,6 +595,7 @@
       const unknownTotal = busy && !full && !total && filledCount > 0;
       const stopped = Boolean(agent && ["stopped", "failed"].includes(agent.status));
       const meta = ctl.submittedReported ? (trackedSubmitted ? "Tracked in ApplyShortly" : "Submitted on this site")
+        : postingGone ? "This job is no longer accepting applications."
         : missing ? "Fill the remaining required fields to continue."
         : completed ? "Review your answers on the form before submitting."
         : paused ? "Paused. Press Resume to continue."
@@ -617,9 +621,9 @@
       const steps = ctl.agent.log ?? [];
       if (paused) {
         const last = steps.at(-1) ?? "";
-        const why = /Paused to avoid|temporarily unavailable/.test(last) ? last : "Paused.";
-        if (ctl.chat.lines.some((line) => line.text === why || line.parts?.includes(why))) return null;
-        return el("div", { class: "thinking", role: "status" }, why);
+        if (!/Paused to avoid|temporarily unavailable/.test(last)) return null;
+        if (ctl.chat.lines.some((line) => line.text === last || line.parts?.includes(last))) return null;
+        return el("div", { class: "thinking", role: "status" }, last);
       }
       const replied = ctl.chat.lines.some((line) => line.role === "user");
       const text = replied ? "Applying your answer and checking the form…"
@@ -917,14 +921,15 @@
           el("span", { class: "grow meta" }, "Did you submit it?"),
           btn("Yes, I submitted it", () => { view.confirmSubmit = false; void ctl.markSubmitted("marked from the extension panel"); }, "primary"),
           btn("Not yet", () => { view.confirmSubmit = false; render(); }, "ghost"));
+        const postingGone = isPostingGone();
         if (working && !ctl.submittedReported) {
           p.append(composer(), agentControls());
-        } else if (!ctl.submittedReported && ctl.agent && !ctl.state?.ctx) {
-          const stopped = ["stopped", "failed"].includes(ctl.agent.status) && !ctl.state?.postingGone;
+        } else if (!ctl.submittedReported && !postingGone && ctl.agent && !ctl.state?.ctx) {
+          const stopped = ["stopped", "failed"].includes(ctl.agent.status);
           p.append(composer(), el("div", { class: "f" },
             el("small", { class: "meta grow" }, "Review and submit using the form on this page."),
             stopped ? btn("Resume", () => void ctl.resumeAgent(), "primary") : null));
-        } else if (!ctl.submittedReported && ctl.state?.ctx && !ctl.state.postingGone) {
+        } else if (!ctl.submittedReported && !postingGone && ctl.state?.ctx) {
           if (view.countdown) p.append(countdown());
           p.append(composer());
           if (view.confirmSubmit) p.append(confirmSubmitted());

@@ -308,13 +308,16 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         } else if (c.name === "posting_gone") {
           if (actions.length) { put("Not executed: the actions above run first. Call posting_gone again afterwards.", true); ended = true; continue; }
           terminal = { kind: "gone", id: c.id, reason: cut(args.reason, 1000).trim() || message.result.message }; ended = true;
+        } else if (c.name === "already_applied") {
+          if (actions.length) { put("Not executed: the actions above run first. Call already_applied again afterwards.", true); ended = true; continue; }
+          terminal = { kind: "submitted", id: c.id, reason: cut(args.reason, 1000).trim() || message.result.message }; ended = true;
         } else if (c.name === "sign_in_required") {
           if (actions.length) { put("Not executed: the actions above run first. Call sign_in_required again afterwards.", true); ended = true; continue; }
           terminal = { kind: "signin", id: c.id, reason: cut(args.reason, 1000).trim() || message.result.message }; ended = true;
         } else if (c.name === "done") {
           if (actions.length) { put("Not executed: the actions above run first. Call done again afterwards.", true); ended = true; continue; }
           if (!hasApplicationFields(obs) && st.gs.wrote.length === 0 && Object.keys(st.filled).length === 0) {
-            put("There is no application form on this page and no fields have been filled yet. Click Apply/Continue, switch to an opened application tab with switch_tab, call posting_gone if the job is closed, or ask the user to open the form instead of calling done.", true);
+            put("There is no application form on this page and no fields have been filled yet. Click Apply/Continue, switch to an opened application tab with switch_tab, call posting_gone if the job is closed, call already_applied if the page confirms you already applied, or ask the user to open the form instead of calling done.", true);
             refused += 1;
             continue;
           }
@@ -368,6 +371,10 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       if (terminal?.kind === "gone") {
         st.carry = results; st.pending = [{ kind: "done", id: terminal.id }]; st.refusedTurns = 0;
         return finish({ status: "failed", failure_code: "posting_gone", message: terminal.reason });
+      }
+      if (terminal?.kind === "submitted") {
+        st.carry = results; st.pending = [{ kind: "done", id: terminal.id }]; st.refusedTurns = 0;
+        return finish({ status: "already_applied", message: terminal.reason });
       }
       if (terminal?.kind === "signin") {
         // Like the page's own sign-in blocker: the user signs in on the page (or applies from their own browser), then Continue.

@@ -210,7 +210,7 @@ async function hello(tabId, url, reloaded = false) {
       return idle();
     }
     // The agent drives this tab from here: the page's own autofill stays out of its way.
-    if (!["ready", "failed"].includes(agent.status)) return { appId: agent.appId, mode: "agent" };
+    if (!["ready", "failed", "submitted"].includes(agent.status)) return { appId: agent.appId, mode: "agent" };
   }
   const id = autofillIdFromUrl(url);
   if (id !== null) {
@@ -624,7 +624,7 @@ function agentFiles(p: any, app: any) {
   };
 }
 
-async function agentReport(appId: any, event: string, res: any, url: any) {
+async function agentReport(appId: any, event: string, res: any, url: any, tabId: any = null) {
   if (appId == null) return;
   const body: any = { application_id: appId, event, url: url?.slice(0, 2000) || null };
   if (event === "filled") {
@@ -644,6 +644,14 @@ async function agentReport(appId: any, event: string, res: any, url: any) {
   } else if (event === "failed") {
     body.failure_code = res.failure_code ?? "unknown";
     body.note = String(res.message ?? "").slice(0, 1000) || null;
+  } else if (event === "submitted") {
+    body.note = String(res.message ?? "").slice(0, 1000) || "site confirmed application already submitted";
+    await syncOutcome(body).catch((err: any) => console.warn("[JobHunt] agent submitted report failed:", err?.message));
+    if (tabId != null) {
+      await clearTab(tabId);
+      await autopilotAttempted(tabId, { confirmed: true });
+    }
+    return;
   }
   await (await bridge()).report(body).catch((err: any) => console.warn("[JobHunt] agent report failed:", err?.message));
 }
@@ -746,11 +754,11 @@ async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, 
       const current = await settings();
       if (current.token !== owner.token || current.baseUrl !== owner.baseUrl) autoSubmit = false;
       const submit = autoSubmit && message.status === "ready" && !message.captchaPending;
-      if (["ready", "failed", "stopped"].includes(message.status)) autoSubmit = false;
+      if (["ready", "failed", "stopped", "submitted"].includes(message.status)) autoSubmit = false;
       setAttentionBadge(agent.driver.tabId, message.status === "waiting");
       return chrome.tabs.sendMessage(agent.driver.tabId, { ...message, planner: agent.planner, autoSubmit: submit }, { frameId: 0 }).catch(() => {});
     },
-    report: (event, res, pageUrl) => agentReport(id, event, res, pageUrl),
+    report: (event, res, pageUrl) => agentReport(id, event, res, pageUrl, agent.driver.tabId),
   });
   agent.planner = modelDriven ? custom?.enabled ? "custom" : "platform" : "rules";
   agent.driver.onTabChanged = async (nextId, nextUrl) => {

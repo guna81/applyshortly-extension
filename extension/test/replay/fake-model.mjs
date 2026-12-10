@@ -48,6 +48,12 @@ export function fakeModel(options = {}, context = {}) {
     if (failure) throw Object.assign(new Error(`AI provider returned HTTP ${failure.status}. Check your endpoint, key and model.`), { status: options.failStatusOnError === false ? undefined : failure.status });
     if (state.calls <= (options.wrongJson ?? 0)) return { text: "I think you should fill the form.", tool_calls: [] };
     remember(state, look);
+    // `already_applied`: a regex on the page text; a model that reads an already-applied confirmation ends the run with already_applied.
+    if (options.already_applied && new RegExp(options.already_applied, "i").test(String(messages.at(-1).content).split("Page text:")[1] ?? "")) {
+      const sub = { text: JSON.stringify({ message: "The site confirms you have already applied.", actions: [] }), tool_calls: [{ name: "already_applied", arguments: { reason: "The site confirms you have already applied; there is no application form to fill." } }] };
+      state.replies.push(sub);
+      return sub;
+    }
     // `gone`: a regex on the page text; a model that reads such a page ends the run with posting_gone.
     if (options.gone && new RegExp(options.gone, "i").test(String(messages.at(-1).content).split("Page text:")[1] ?? "")) {
       const gone = { text: JSON.stringify({ message: "The posting is closed.", actions: [] }), tool_calls: [{ name: "posting_gone", arguments: { reason: "The job posting is closed or has been removed." } }] };
