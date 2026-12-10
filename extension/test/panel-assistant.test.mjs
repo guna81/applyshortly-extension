@@ -1993,6 +1993,19 @@ test("paused provider-outage message is shown once in chat without a duplicate s
   page.win.close();
 });
 
+test("manual pause does not show a redundant Paused. line in chat", async () => {
+  const page = panelPage(() => null, {
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
+  });
+  page.start();
+  await until(() => page.sent.some((m) => m.type === "agentStart"), "agent start");
+  page.message({ type: "agentUpdate", status: "paused", agent_engine: "ai_led", appId: 5, log: [] });
+  await until(() => page.shadow().querySelector(".hero strong")?.textContent === "Paused", "paused header");
+  assert.equal(page.shadow().querySelector(".hero .meta")?.textContent, "Paused. Press Resume to continue.");
+  assert.equal(page.shadow().querySelector(".thinking"), null);
+  page.win.close();
+});
+
 test("floating launcher stays hidden when autoShowLauncher is off, and appears on job forms when enabled", async () => {
   const appForm = `
     <form>
@@ -2377,5 +2390,42 @@ test("a multi-step form with a 'Thank you for applying' header and active form i
   assert.equal(page.sent.some((m) => m.type === "agentControl" && m.action === "stop"), false, "agent not stopped");
   assert.equal(page.sent.some((m) => m.type === "report" && m.event?.event === "submitted"), false, "not marked submitted");
   assert.match(page.shadow().textContent, /Needs you/, "remains in waiting state");
+  page.win.close();
+});
+
+test("a posting_gone failure shows Posting closed and hides Resume/Submit footer even on a fresh page", async () => {
+  const page = panelPage(() => null, {
+    form: '<div><h1>Agentic AI Engineer</h1><p>No longer accepting applications</p></div>',
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: { full_name: "Ada Lovelace" }, app: { id: 9, title: "Agentic AI Engineer", company_name: "KMM Technologies" } }),
+  });
+  page.message({
+    type: "agentUpdate", status: "failed", failure_code: "posting_gone", agent_engine: "ai_led", appId: 9, guarded_commands: true,
+    message: "The job posting says it is no longer accepting applications.",
+  });
+  await until(() => /Posting closed/.test(page.shadow()?.textContent ?? ""), "posting closed headline");
+  const text = page.shadow().textContent;
+  assert.match(text, /This job is no longer accepting applications\./, "posting closed subtext");
+  assert.doesNotMatch(text, /Stopped: review the form/, "does not show stopped review headline");
+  assert.doesNotMatch(text, /Review the form and finish any remaining fields/, "does not tell user to review form");
+  assert.equal([...page.shadow().querySelectorAll("button")].some((b) => /Resume|Submit|Already submitted/.test(b.textContent ?? "")), false, "hides Resume/Submit/Already submitted");
+  page.win.close();
+});
+
+test("an already_applied submitted update shows Saved in ApplyShortly and hides footer controls", async () => {
+  const page = panelPage(() => null, {
+    form: '<div><h1>Senior Engineer</h1><p>You have already applied for this role.</p></div>',
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: { full_name: "Ada Lovelace" }, app: { id: 9, title: "Senior Engineer", company_name: "Acme" } }),
+  });
+  const msg = "This site confirms your application has already been submitted.";
+  page.message({
+    type: "agentUpdate", status: "submitted", agent_engine: "ai_led", appId: 9, guarded_commands: true,
+    message: msg, log: [{ label: msg, ok: true }],
+  });
+  await until(() => /Saved in ApplyShortly ✓/.test(page.shadow()?.textContent ?? ""), "submitted headline");
+  const text = page.shadow().textContent;
+  assert.match(text, /This application is now marked Submitted\. Good luck!/, "submitted confirmation card");
+  assert.doesNotMatch(text, /Stopped: review the form/, "does not show stopped review headline");
+  assert.equal(page.shadow().querySelector(".composer"), null, "hides composer");
+  assert.equal([...page.shadow().querySelectorAll("button")].some((b) => /Resume|Submit|Already submitted/.test(b.textContent ?? "")), false, "hides Resume/Submit/Already submitted");
   page.win.close();
 });

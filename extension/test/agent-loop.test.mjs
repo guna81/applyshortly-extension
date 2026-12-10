@@ -1705,3 +1705,26 @@ test("fastFail select clears unpicked search text when no option matches", async
   assert.ok(pressed.includes("Escape"), `expected Escape to close picker, got ${JSON.stringify(pressed)}`);
   assert.ok(pressed.includes("Backspace"), `expected Backspace to clear unpicked search text, got ${JSON.stringify(pressed)}`);
 });
+
+test("Agent: already_applied ends the run with status submitted and reports submitted", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([]) });
+  const updates = [];
+  const reports = [];
+  const agent = new ScriptedAgent({
+    tabId: 12, appId: 42, driver,
+    step: async () => ({
+      session_id: "s-sub",
+      status: "already_applied",
+      message: "Site confirms you have already applied.",
+      actions: [],
+    }),
+    files: async () => null,
+    notify: async (m) => updates.push(m),
+    report: async (event, res, url) => reports.push([event, res.status, res.message, url]),
+  });
+  await agent.run();
+  assert.equal(agent.status, "submitted");
+  assert.deepEqual(reports, [["submitted", "already_applied", "Site confirms you have already applied.", "https://careers.example.com/apply"]]);
+  assert.ok(updates.some((u) => u.status === "submitted" && u.message === "Site confirms you have already applied."));
+  assert.deepEqual(driver.calls.at(-1), ["detach"]);
+});

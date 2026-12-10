@@ -43,6 +43,7 @@ export async function runReplay(fixture, options = {}) {
     catch (error) { outcome = "error"; log.errors.push(String(error.message).slice(0, 200)); break; }
     log.statuses.push(res.status);
     if (res.status === "ready_for_review") { outcome = "ready_for_review"; break; }
+    if (res.status === "already_applied") { outcome = "already_applied"; break; }
     if (res.status === "failed") { outcome = "failed"; break; }
     if (res.status === "ask_user") {
       const q = res.question;

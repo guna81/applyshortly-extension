@@ -492,3 +492,57 @@ test("ruleAgent skips uploading a new resume when a saved resume radio is alread
   assert.equal(res.status, "continue");
   assert.deepEqual(res.actions.map((a) => [a.type, a.ref]), [["click", "0.4"]]);
 });
+
+test("ruleAgent fills street_address, city, state, postal_code, and country from profile", async () => {
+  const step = ruleAgent({
+    ...PROFILE,
+    street_address: "123 Congress Ave, Suite 400",
+    city: "Austin",
+    state: "Texas",
+    postal_code: "78701",
+    country: "United States",
+  }, null);
+  const fields = [
+    { ref: "0.1", role: "textbox", name: "Address Line 1", required: true, value: "" },
+    { ref: "0.2", role: "textbox", name: "Address Line 2", required: false, value: "" },
+    { ref: "0.3", role: "textbox", name: "City", required: true, value: "" },
+    { ref: "0.4", role: "textbox", name: "State / Province", required: true, value: "" },
+    { ref: "0.5", role: "textbox", name: "Postal Code", required: true, value: "" },
+    { ref: "0.6", role: "textbox", name: "Country", required: true, value: "" },
+  ];
+  const written = [];
+  for (let i = 0; i < 5; i++) {
+    const res = await step(obs(fields));
+    assert.equal(res.status, "continue");
+    const act = res.actions[0];
+    written.push([act.ref, act.text]);
+    fields.find((f) => f.ref === act.ref).value = act.text;
+  }
+  assert.deepEqual(written, [
+    ["0.1", "123 Congress Ave, Suite 400"],
+    ["0.3", "Austin"],
+    ["0.4", "Texas"],
+    ["0.5", "78701"],
+    ["0.6", "United States"],
+  ]);
+
+  // Combined "City, State" falls through to location, and "Security PIN" does not match postal_code.
+  const edgeStep = ruleAgent({
+    ...PROFILE,
+    location: "Austin, Texas",
+    city: "Austin",
+    state: "Texas",
+    postal_code: "78701",
+    country: "United States",
+  }, null);
+  const edgeFields = [
+    { ref: "0.1", role: "textbox", name: "City, State", required: true, value: "" },
+    { ref: "0.2", role: "textbox", name: "Security PIN", required: true, value: "" },
+  ];
+  const r1 = await edgeStep(obs(edgeFields));
+  assert.equal(r1.status, "continue");
+  assert.deepEqual(r1.actions.map((a) => [a.ref, a.text]), [["0.1", "Austin, Texas"]]);
+  edgeFields[0].value = "Austin, Texas";
+  const r2 = await edgeStep(obs(edgeFields));
+  assert.equal(r2.status, "ask_user");
+});

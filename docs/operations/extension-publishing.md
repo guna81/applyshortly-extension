@@ -1,6 +1,6 @@
 # Chrome Web Store release
 
-Build and release from this repository. Current package version: 0.4.5.
+Build and release from this repository. Current package version: 0.4.6.
 
 Public listing: <https://chromewebstore.google.com/detail/apply-shortly-form-agent/pdeffhelbeobnpcbjdegddcfimglmedd>
 (item ID `pdeffhelbeobnpcbjdegddcfimglmedd`). Upload new
@@ -13,7 +13,7 @@ npm run build -- --platform-url https://applyshortly.com
 npm run build:source -- --platform-url https://applyshortly.com
 ```
 
-Upload `dist/applyshortly-extension-0.4.5.zip`; the source archive is for contributors.
+Upload `dist/applyshortly-extension-0.4.6.zip`; the source archive is for contributors.
 The build includes only allowlisted runtime assets and the selected public origin. No local
 credentials, provider keys, user data or platform code belongs in either archive.
 

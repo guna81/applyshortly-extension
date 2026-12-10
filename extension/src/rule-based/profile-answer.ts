@@ -60,6 +60,21 @@
     if (/linkedin/.test(l)) return sure(link(/linkedin/i));
     if (/github/.test(l)) return sure(link(/github/i));
     if (/portfolio|personal (web)?site|^website/.test(l)) return sure(link(/portfolio|website|^https?:\/\/(?!.*(linkedin|github))/i));
+    if (/\baddress\s*line\s*1\b|\bstreet\s*address\b|^address\s*1\b|^(?:current |mailing |home |residential )?address\W*$/.test(l)) {
+      return sure(profile.street_address);
+    }
+    if (/^(?:current |mailing |home |residential )?city\W*$/.test(l) && profile.city) {
+      return sure(profile.city);
+    }
+    if (/^(?:current |mailing |home |residential )?(?:state|province|state\s*\/\s*province|state\s*\/\s*region|state\s*or\s*province)\W*$/.test(l)) {
+      return sure(profile.state);
+    }
+    if (/\b(?:(?:postal|zip)\s*(?:code)?|pin\s*code)\b|\bzipcode\b|\bpostcode\b/.test(l)) {
+      return sure(profile.postal_code);
+    }
+    if (/^country\b|\bcountry of residence\b|\bcurrent country\b/.test(l) && profile.country) {
+      return sure(profile.country);
+    }
     if (/^(current )?(location|city)\b|current (city|location)|where are you (currently )?(based|located)/.test(l)) {
       return sure(profile.location);
     }

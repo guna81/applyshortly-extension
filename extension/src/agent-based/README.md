@@ -8,8 +8,8 @@ still require a fresh observation. Every action passes the existing guards.
 The model replies in brief plain language alongside native tool calls — no
 mandatory JSON envelope (legacy `{"message","actions"}` JSON is still unpacked
 cleanly if returned). `ask_user` takes `ref`, `question`, and optional `actions`
-(`draft`, `skip`, `on_page`); `done` takes `summary` and `posting_gone` takes
-`reason`. Tool arguments take precedence over assistant text so a fill summary
+(`draft`, `skip`, `on_page`); `done` takes `summary`, while `posting_gone` and
+`already_applied` take `reason`. Tool arguments take precedence over assistant text so a fill summary
 never overwrites a question card. Field questions must name a current field or
 choice-option ref, so the user's answer/skip binds to that control. Completion
 refusals include refs as well as labels. User messages keep full browser tools

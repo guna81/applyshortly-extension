@@ -46,6 +46,11 @@ export interface ExtensionProfile {
   email: string | null;
   phone: string | null;
   location: string | null;
+  street_address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  country?: string | null;
   links: Link[];
   summary: string | null;
   cover_letter?: string | null;
