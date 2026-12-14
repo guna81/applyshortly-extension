@@ -174,7 +174,7 @@ and manual attachments are then requested in page order. A required attachment s
 on reobservation prevents readiness, even if you chose to handle it yourself. The planner never
 submits, and never puts a résumé in an ambiguous multi-upload or unrelated file control.
 
-Choose **Extension settings → Preferences → Extension form filling method** for new extension sessions. The platform has a separate account setting. Agent based form assistant is the default for both.
+Choose **Extension settings → Preferences → Form engine** (or the sidebar's **Settings → Form engine**) for new extension sessions. The platform has a separate account setting. The extension's default is **Auto**: rules first, then the AI agent.
 Both Platform AI and Custom AI provider use the same JavaScript planner. It requires JSON responses,
 not native tool calls. Platform AI uses the authenticated model gateway; custom/local providers
 are called directly with keys kept on this device. Errors do not silently switch providers.
@@ -267,23 +267,43 @@ For an extracted source archive, run `npm ci`, `npm run check` and `npm run buil
   **Apply** on a job board or sign-in site adds a one-time code (`&jobhunt-auto=<code>`, valid 10 minutes). The extension claims it (`POST /api/extension/applications/{id}/auto-apply`) and, once claimed, runs **Auto submit** on that page: the same checks and cancellable countdown. Reloading the page, or a link made anywhere else, only fills.
 - **On any page:** click the toolbar icon (or press the shortcut). The panel opens on the page, looks up whether the page is a job in ApplyShortly
   (`/applications/lookup`) and starts the chat at once, with no button to press. It fills what it can,
-  tells you each step as a chat message (the chat is the step history), shows `done/total` steps at the
-  top, and asks you the rest. You check and submit. On a page that isn't tracked it fills the same way,
-  with nothing recorded. Two switches at the bottom:
+  tells you each step as a chat message (the chat is the step history), shows how many fields are
+  filled at the top, and asks you the rest. You check and submit. On a page that isn't tracked it fills
+  the same way, with nothing recorded. Three switches sit above the message box:
   - **Auto submit** (off by default): submits once every required answer is in, after a countdown (below).
-  - **Let AI answer**: drafts what your profile doesn't cover (uses AI credits; drafts are marked Check).
+  - **Auto-draft**: drafts what your profile doesn't cover (uses AI credits; drafts are marked Check).
+  - **Optional fields**: also fills fields that aren't required.
 
   **Alt+Shift+F** fills without opening the panel. You can change it at
   `chrome://extensions/shortcuts`.
 
-The panel sits at the bottom right. Its header has buttons to make it smaller (headline, progress and
-the Auto submit row only) and to move it to the left; it remembers both. **Settings → Appearance** sets
-light, dark or your browser's setting for the panel and the extension's own pages. While the form agent is
-waiting for your answer, the toolbar icon shows a **!** on that tab. The panel has:
+On a page with a form that may be a job application, an **Apply** button sits on the right edge of the
+window, with the match score when there is one (e.g. *Apply | 78% match*). The extension's rules show it
+on any such form (two or more fields and a sign it is for a person: a name, email or phone box, a job
+question, an upload, or a job word on the page); then, unless the form has a résumé upload or an
+embedded applicant-tracking form, one quick AI check (the form's labels only, never what is typed; free
+with ApplyShortly AI) asks whether it really is a job application, and hides the button when it is not.
+The answer is kept for the browser session. If a site rebuilds its whole page (some React sites do on
+load), the button is put back within a second. It never opens the sidebar by itself: click
+it to open the sidebar. Drag it up or down the edge (the place is kept for every site); the small **×** on
+its corner (shown on hover or keyboard focus) hides it on that page. While a run goes on with the sidebar closed, it reads *Applying…* or *Review*. Turn it off with
+**Apply button on forms** in Settings, or "Never show on" a site. The sidebar still opens by itself when
+the agent needs your answer.
+
+The panel is a sidebar on the right edge of the window. On windows at least 960px wide it pushes the
+page over by its width instead of covering it, so the form and its Submit button stay in view (a site's
+fixed header can still sit under it); narrower windows keep it over the page. It opens and closes with
+a short slide and fade (none when the system asks for reduced motion). Its header holds the job,
+a **Settings** (gear) button and **×** to close it. Under the header, the match score folds to one line
+while a fill runs. **Chat** and **Tailor** are tabs when the page is a job posting; on a plain form there
+is only the chat. **Settings → Appearance** sets light, dark or your browser's setting for the panel and
+the extension's own pages. While the form agent is waiting for your answer, the toolbar icon shows a
+**!** on that tab. Before you start, the Chat tab says how many fields the form has and whether your
+resume is ready. The panel has:
 
 
-- **A headline and progress bar**, e.g. *6 things left for you · 11/17 steps* (the agent's
-  status instead while it runs).
+- **A headline, a count and a progress bar**, e.g. *Needs you · 4 of 5 filled*, with a line under
+  the bar saying what happens next.
 - **The assistant chat** (see above): the agent's steps, questions and answers to check, all as messages.
 - **Auto submit** (panel footer, disabled until every required answer is in; also in the side
   panel, for tracked and untracked pages alike, where it fills the form straight away first): clicks the
@@ -296,21 +316,29 @@ waiting for your answer, the toolbar icon shows a **!** on that tab. The panel h
   registered the file, the upload goes back on your list with "attach it again". Minimising or closing the panel cancels the countdown. AI drafts you haven't
   checked are submitted as filled, so use it when you trust your answer bank. The attempt is
   reported as *submission attempted* until a confirmation is detected or you mark it.
+- **AI confirmation check.** With the Agent based or Auto engine, if neither a confirmation address
+  nor a known receipt phrase appears within 6 seconds of a submit attempt (Auto apply or your own
+  click, also on the page the submit leads to), the background makes one AI call. It sends the page
+  text from just before the click and the text now, plus a screenshot when "Send page screenshots
+  to the AI" is on and the tab is in front. The call goes to ApplyShortly AI
+  (`POST /api/extension/agent/submit-check`) or to your own provider (text only). The attempt is
+  confirmed only when the AI quotes words that are on the page now, weren't there before the click
+  and contain no error words (`src/shared/submit-check.ts`). The platform and the extension both
+  run that check. Anything else leaves it *submission attempted*. The Rule based engine never
+  makes this call.
 - **Already submitted** (footer, tracked pages) covers sites where it can't detect the submit.
 
 Answers already present when filling starts count toward completion and are checked against the site's validation. Rerunning preserves the source and review flags of answers filled in the current session.
 
-When you type an answer on the page, the panel notices and moves on to the next question. While the agent works, the
-panel stays compact (progress, Pause, Stop) and opens in full by itself only when your answers are
-needed: the agent asks a question, or required fields are still empty once it stops filling. Once
-you've answered and it carries on, it goes back to compact. Errors, a cancellable Auto apply
-countdown and "Not submitted" messages also open it. The size button switches between compact
-and full any time; **–** or Esc shrinks it to a small floating button, which opens again when a
-new question comes up. Drag the floating button (or the panel's header, or the "Start applying"
-button) to move it; the spot is remembered across pages.
+When you type an answer on the page, the panel notices and moves on to the next question. A question
+with a long list of choices says how many there are; typing in the message box narrows the list. **×**
+or Esc closes the sidebar during a run without stopping it; it opens again by itself only when your
+answers are needed (the agent asks a question, or required fields are still empty once it stops
+filling), and errors, a cancellable Auto submit countdown and "Not submitted" messages also open it.
+The toolbar icon opens it any time.
 
-On the page, green fields are filled, amber means check it, and dashed red means it's your turn.
-Hover over a field to see why. Errors say what to do: a rejected key offers **Open settings**, an
+The run's switches (**Auto submit**, **Auto-draft**, **Optional fields**) sit above the message box as
+chips: a filled dot is on, a hollow ring is off. Errors say what to do: a rejected key offers **Open settings**, an
 account without a profile yet offers **Set up profile** (the website's profile setup), and an
 unreachable platform offers **Try again**.
 
@@ -520,7 +548,7 @@ automatically. Closing the setup page keeps the connection active; **Stop access
 
 **Run by** identifies ApplyShortly or your connected assistant. Platform runs show
 **Rule based form assistant** or **Agent based form assistant** under **Filling details**; change the method in website
-Extension settings → Preferences → Extension form filling method. Platform sessions use their separate website setting. Connected assistants use their own allowance.
+Extension settings → Preferences → Form engine. Platform sessions use their separate website setting. Connected assistants use their own allowance.
 **Auto submit** is an explicit submission choice with the existing completion checks and
 cancellable countdown. **Submission needs verification** requires checking the employer result
 and resolving the attempt in ApplyShortly before retrying.

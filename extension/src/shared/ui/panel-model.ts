@@ -134,7 +134,7 @@
 
   const RESUME_FIELD = /\b(resume|r[eé]sum[eé]|cv|curriculum vitae|cover letter|lebenslauf|anschreiben)\b/i;
   const JOB_FIELD = /\b(linkedin|github|xing|portfolio|work authorization|authorized to work|sponsorship|visa|notice period|expected salary|desired salary|current salary|compensation|years of experience|current company|current title|willing to relocate|relocation|how did you hear|referred by|start date|availability|pronouns|veteran|disability|eeo|equal opportunity|gehaltsvorstellung|eintrittsdatum|kündigungsfrist|verfügbarkeit|arbeitserlaubnis)\b/i;
-  const CONTACT_FIELD = /\b(first name|last name|full name|your name|email|e-mail|phone|mobile|telephone|vorname|nachname|telefon|handy|mobilnummer)\b/i;
+  const CONTACT_FIELD = /\b(first name|last name|full name|your name|email|e-mail|phone|mobile|telephone|contact number|vorname|nachname|telefon|handy|mobilnummer)\b/i;
   const JOB_CONTEXT = /\b(apply|application|job|jobs|career|careers|position|role|candidate|hiring|recruit|opening|vacancy|karriere|stelle|stellenangebot|jobs?angebot)\b/i;
   // Stronger than JOB_CONTEXT: every page on a job site says "jobs", far fewer say "apply".
   const APPLY_CONTEXT = /\b(apply|applying|application|bewerbung|bewerben)\b/i;
@@ -190,6 +190,18 @@
    * is a job application: a job question, an upload, or "apply" on the button or in the address,
    * title or heading.
    */
+  const isUploadField = (f: any) => f?.kind === "file" || f?.kind === "picker";
+  const isEntry = (f: any) => ["text", "textarea", "select", "radio", "dropdown"].includes(f?.kind);
+  /** The fields that may be application questions: not search, filter, chat or newsletter boxes. */
+  function realFields(fields: any[]): any[] {
+    const applicantDetail = (label: string) => JOB_FIELD.test(label) || CONTACT_FIELD.test(label) || RESUME_FIELD.test(label);
+    return fields.filter((f: any) => {
+      const label = String(f?.label ?? "");
+      if (f?.search) return false;
+      return applicantDetail(label) || !NOISE_FIELD.test(label);
+    });
+  }
+
   function looksLikeApplicationForm({
     fields = [],
     frames = [],
@@ -211,24 +223,17 @@
     // The submit button belongs to a search or filter form ("Apply filters"), not an application.
     if (FILTER_SUBMIT.test(submit)) return false;
 
-    const isUpload = (f: any) => f?.kind === "file" || f?.kind === "picker";
-    const isEntry = (f: any) => ["text", "textarea", "select", "radio", "dropdown"].includes(f?.kind);
-    const applicantDetail = (label: string) => JOB_FIELD.test(label) || CONTACT_FIELD.test(label) || RESUME_FIELD.test(label);
-    const real = fields.filter((f: any) => {
-      const label = String(f?.label ?? "");
-      if (f?.search) return false;
-      return applicantDetail(label) || !NOISE_FIELD.test(label);
-    });
+    const real = realFields(fields);
     const labels = real.map((f: any) => String(f?.label ?? ""));
 
-    if (real.some((f: any) => isUpload(f) && RESUME_FIELD.test(String(f?.label ?? "")))) return true;
+    if (real.some((f: any) => isUploadField(f) && RESUME_FIELD.test(String(f?.label ?? "")))) return true;
     // A page with only checkboxes (e.g. an inbox or table selection list) and a generic file input is not a form.
     const entries = real.filter(isEntry);
     if (real.length < 2 || !entries.length) return false;
 
     const jobFields = labels.filter((l) => JOB_FIELD.test(l)).length;
     const contactFields = entries.filter((f: any) => CONTACT_FIELD.test(String(f?.label ?? ""))).length;
-    const hasUpload = real.some(isUpload);
+    const hasUpload = real.some(isUploadField);
     const applySubmit = APPLY_SUBMIT.test(submit);
     const applyContext = APPLY_CONTEXT.test(contextText);
     const applyButton = applySubmit || APPLY_WORD.test(submit);
@@ -251,10 +256,48 @@
     return score >= 4;
   }
 
+  /**
+   * The looser test behind the Apply button, which an AI check then confirms (shared/form-check.ts):
+   * "definite" for a resume/CV upload or an embedded ATS application frame (no check needed),
+   * "possible" for any other form that may be an application, null for none. A possible form has
+   * at least two real fields, one a box to type or choose in, and a sign it is for a person: a
+   * name, email or phone box, a job question, an upload, or a job word in the address, title,
+   * heading or button. Sign-in, account, payment and search or filter forms never count.
+   */
+  function applicationFormSignal(page: any = {}): "definite" | "possible" | null {
+    const { fields = [], frames = [], pathname = "", title = "", passwordShown = false, submitText = "", pageHeading = "" } = page ?? {};
+    if (loginWall(pathname, Boolean(passwordShown))) return null;
+    if (ACCOUNT_URL.test(pathname ?? "") && !APPLY_CONTEXT.test(pathname ?? "")) return null;
+    const contextText = `${pathname} ${title} ${pageHeading}`;
+    if (hasEmbeddedApplicationFrame(frames, contextText)) return "definite";
+    if (!Array.isArray(fields) || !fields.length) return null;
+    if (fields.some((f: any) => PAYMENT_FIELD.test(String(f?.label ?? "")))) return null;
+    const submit = String(submitText ?? "");
+    if (FILTER_SUBMIT.test(submit)) return null;
+    const real = realFields(fields);
+    if (real.some((f: any) => isUploadField(f) && RESUME_FIELD.test(String(f?.label ?? "")))) return "definite";
+    if (real.length < 2 || !real.some(isEntry)) return null;
+    if (looksLikeApplicationForm(page)) return "possible";
+    const labels = real.map((f: any) => String(f?.label ?? ""));
+    const sign =
+      labels.some((l) => JOB_FIELD.test(l) || CONTACT_FIELD.test(l)) ||
+      real.some(isUploadField) ||
+      APPLY_WORD.test(submit) ||
+      JOB_CONTEXT.test(`${contextText} ${submit}`);
+    return sign ? "possible" : null;
+  }
+
   /** Turns an error from the background worker into words and the one action that fixes it. */
-  function friendlyError(message: any, status: any, baseUrl: any, code: any) {
+  function friendlyError(message: any, status: any, baseUrl: any, code: any, runId?: any) {
     const msg = String(message ?? "");
     const where = baseUrl || "the platform";
+    if (code === "data_notice" || status === 428) {
+      return {
+        title: "Agree to how ApplyShortly uses page data",
+        detail: "Open settings, read the short data notice and choose I agree. Nothing from this page was sent.",
+        action: "settings",
+      };
+    }
     if (code === "profile_missing") {
       return {
         title: "Finish setting up your profile",
@@ -277,7 +320,22 @@
       };
     }
     if (status === 409) {
-      return { title: "Needs verification or updated settings", detail: msg, action: "settings" };
+      // An earlier attempt reached Submit but nobody confirmed it went through. Only the user can
+      // settle that, on the website (In progress → Verify outcome); settings can't.
+      // `code` from current platforms; the wording from older ones.
+      if (code === "submission_unconfirmed" || /verify the previous submission|resolve this attempt/i.test(msg)) {
+        return {
+          runId: Number.isInteger(runId) && runId > 0 ? runId : null,
+          title: "Check whether your last attempt was submitted",
+          detail: "An earlier attempt at this application reached Submit, but ApplyShortly couldn't confirm it went through. Open it on the ApplyShortly website and say whether it was submitted. Autofill works here again after that.",
+          action: "verify",
+        };
+      }
+      if (/account switch|website session/i.test(msg)) {
+        return { title: "Check which ApplyShortly account is connected", detail: msg, action: "settings" };
+      }
+      // Busy (a decision already running, a session to restart): trying again is the fix.
+      return { title: "ApplyShortly is still working on this", detail: msg || "Wait a moment, then try again.", action: "retry" };
     }
     if (status === 404) {
       return { title: "This application no longer exists in ApplyShortly", detail: msg, action: "retry" };
@@ -721,7 +779,7 @@
   }
 
   (globalThis as any).JobHuntPanel = {
-    summarize, autoApplyBlockers, missingRequired, readinessNote, loginWall, looksLikeApplicationForm, friendlyError, sourceLabel, assistantFields, assistantGreeting, chatHistory,
+    summarize, autoApplyBlockers, missingRequired, readinessNote, loginWall, looksLikeApplicationForm, applicationFormSignal, friendlyError, sourceLabel, assistantFields, assistantGreeting, chatHistory,
     isGenericJobTitle, extractPageJob,
     groundedDraft, nextPrompt, promptTarget, directAnswer, openQuestions, draftable, isDraftRequest, isPlainAnswer, isNavigateRequest, navigationNeeded, handoffText, formatCredits, agentAsk, ON_PAGE_REPLY, CONTINUE_REPLY, LOCAL_REPLIES, DRAFT_REPLY, SKIP_REPLY, AGREE_REPLY, SHOW_REPLY, DONE_REPLY,
   };

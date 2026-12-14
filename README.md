@@ -42,6 +42,7 @@ Profile and saved-answer fills are 100% free forever with no credit card require
 - **Optional AI drafts:** draft open-ended answers from your profile and the job, then review and edit them.
 - **Review progress:** see which fields are filled and which still need your input.
 - **User-chosen Auto submit:** check detected required fields and browser validity, then submit after a three-second countdown with Cancel.
+- **One sidebar for everything:** there is no popup. Click the toolbar icon to open a full-height sidebar on the right of the page, and click it again to close it. On a page with an application form, an **Apply** button with your match score sits on the right edge (drag it up or down; × hides it on that page; turn it off in Settings), and a click on it opens the sidebar. The sidebar opens by itself only when the agent needs an answer. × or Esc closes it (back to the Apply button on a form); a run goes on. At the top are the job and its match score as soon as it opens (**Why** unfolds the fit and the matched and missing skills). Under that are two tabs. **Chat** holds the autofill: its progress, the conversation, one button that follows the step you're on (Fill this form, Pause, Submit), this application's options (which resume, Auto apply, optional fields) and the message box. **Tailor** starts with your profile (name, headline, years, top skills) and the summary for this job, then the resume and cover letter (tailor them, preview, download or use them). **Settings** (the gear in the header) holds your account and credits, the form engine, Auto submit, drafting, optional fields, the Apply button on forms, the match score switch and "Never show on this site". It opens on Chat on a form and on Tailor on a job page. A question while you're on Tailor marks the Chat tab instead of switching.
 - **Application tracking:** keep attempts and confirmed submissions in your ApplyShortly account for supported applications.
 - **Open source:** inspect the extension, build it yourself and connect it to a compatible server.
 
@@ -60,7 +61,7 @@ The store version connects to `https://applyshortly.com` and updates automatical
 
 1. **Connect your account:** the extension retrieves your saved ApplyShortly profile and answers.
 2. **Fill the application:** it discovers the form fields and inserts matching details. The form agent helps with multi-step pages and embedded forms.
-3. **Complete missing answers:** answer screening questions in the chat panel or request an optional AI draft.
+3. **Complete missing answers:** answer screening questions in the sidebar's chat (one click on a suggested answer) or request an optional AI draft.
    With the Agent based form assistant, open-ended answers follow the **Let AI answer** switch:
    on, the agent writes them (as long as the question needs) from your profile and the job; off,
    it asks you, and **Draft it for me** has it write just that one answer. Visa and work-authorization narratives quote recorded profile facts without
@@ -84,7 +85,9 @@ For account setup, AI settings, screenshots and troubleshooting, see the [extens
 
 Your profile, saved answers and tracked applications live in your connected ApplyShortly account. The extension keeps its connection credential, preferences and short-lived panel state in extension storage. Credentials and platform requests are handled by the background worker.
 
-The current source build also supports answer drafts, assistant chat and AI-led form planning through a user-configured OpenAI-compatible endpoint, including a local server. The extension sends relevant profile, job, conversation and observed form details directly to that endpoint; the key stays in trusted extension storage on the device. Select the extension form filling method in extension settings; platform sessions use a separate setting on the website. AI-led is the default for both. Custom AI-led planning requires a compatible server and a model that returns the requested JSON; screenshots are not sent to the custom provider.
+With **Match score on job pages** on (the default), a page that reads as a single job posting has its address, title, company, location and description sent to your ApplyShortly account to score it against your profile. The job is saved to your account, but not to Applications until you tailor for it. Nothing is sent from other pages. Turn it off in the sidebar's Settings tab or the settings page; the sidebar's **Check my match for this page** still checks a page on request.
+
+The current source build also supports answer drafts, assistant chat and AI-led form planning through a user-configured OpenAI-compatible endpoint, including a local server. The extension sends relevant profile, job, conversation and observed form details directly to that endpoint; the key stays in trusted extension storage on the device. Select the form engine in extension settings; platform sessions use a separate setting on the website. The extension's default is Auto (rules first, then the AI agent). Custom AI-led planning requires a compatible server and a model that returns the requested JSON; screenshots are not sent to the custom provider.
 
 For the existing ApplyShortly-managed providers, AI requests pass through the server and personal keys are stored encrypted there. An ApplyShortly server and account remain required in both modes. The custom endpoint feature requires a build containing these changes; its availability in the Chrome Web Store depends on a future release.
 

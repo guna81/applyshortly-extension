@@ -22,3 +22,9 @@ test("unused fields are left out so an older platform is not sent what it does n
   const body = modelBody(turn, { images: [], native_tools: true });
   assert.deepEqual(Object.keys(body).sort(), ["messages", "native_tools", "session_id"]);
 });
+
+test("page facts for troubleshooting travel with the call when the planner attaches them", () => {
+  const diagnostic = { page_url: "https://x.test/apply", step: 1, sensitive: false, password_refs: [], structure: [], console: [], network: [] };
+  assert.deepEqual(modelBody(turn, { native_tools: true, diagnostic }).diagnostic, diagnostic);
+  assert.equal("diagnostic" in modelBody(turn, { native_tools: true }), false);
+});

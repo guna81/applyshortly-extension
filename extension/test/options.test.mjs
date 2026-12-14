@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 
-async function setup({ signedIn = false, billingEnabled = true, autoConnect = false, customEnabled = false, hasProfile = true, contactReady = true, resumeReady = true } = {}) {
+async function setup({ signedIn = false, billingEnabled = true, autoConnect = false, customEnabled = false, hasProfile = true, contactReady = true, resumeReady = true, agreed = true } = {}) {
   const dom = new JSDOM(readFileSync(new URL('../src/ui/options.html', import.meta.url), 'utf8'), { runScripts: 'outside-only' });
   const calls = [];
   let connected = signedIn;
@@ -21,7 +21,9 @@ async function setup({ signedIn = false, billingEnabled = true, autoConnect = fa
         calls.push(message);
         let data;
         switch (message.type) {
-          case 'connectionSettings': data = { configured: connected }; break;
+          case 'connectionSettings': data = { configured: connected, baseUrl: 'https://applyshortly.example' }; break;
+          case 'dataNotice': data = { agreed, version: '2026-12-13' }; break;
+          case 'agreeDataNotice': agreed = true; data = true; break;
           case 'test': data = connected ? { connected, configured: true, connectionType: 'automatic', name: 'Fixture', email: 'fixture@example.com', plan: 'pro', credits: 42, billingEnabled, ai, hasProfile, contactReady, resumeReady } : { configured: false }; break;
           case 'browserSignIn': connected = autoConnect || message.interactive; data = { state: connected ? 'connected' : 'signin_required' }; break;
           case 'saveCustomAI': custom = { enabled: true, baseUrl: message.baseUrl, model: message.model, supportsTools: message.supportsTools, supportsVision: message.supportsVision }; data = true; break;
@@ -365,4 +367,24 @@ test('autoShowLauncher defaults to on, persists changes, and lists sites it is h
   } finally {
     h.close();
   }
+});
+
+test('the data notice shows until the user agrees, then stays hidden', async () => {
+  const h = await setup({ signedIn: true, agreed: false });
+  try {
+    const notice = h.document.querySelector('#dataNotice');
+    assert.equal(notice.hidden, false);
+    assert.match(notice.textContent, /reads and sends nothing from web pages until you agree/);
+    assert.match(notice.textContent, /up to eight screenshots/);
+    assert.equal(h.document.querySelector('#privacyLink').href, 'https://applyshortly.example/privacy');
+    h.document.querySelector('#agreeDataNotice').click();
+    await h.flush();
+    assert.ok(h.calls.some((item) => item.type === 'agreeDataNotice'));
+    assert.equal(notice.hidden, true);
+  } finally { h.close(); }
+
+  const agreedAlready = await setup({ signedIn: true });
+  try {
+    assert.equal(agreedAlready.document.querySelector('#dataNotice').hidden, true);
+  } finally { agreedAlready.close(); }
 });

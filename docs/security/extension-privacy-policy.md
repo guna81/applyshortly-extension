@@ -24,12 +24,23 @@ ApplyShortly server, its operator controls the server-side processing and policy
 - For tracked applications: open, fill, error and submission-related events; filled field
   labels/values and unresolved field labels stored with the application run.
 - AI usage and cost information needed to enforce credits, limits and billing choices.
+- For pages whose form may be a job application, when "Apply button on forms" is on: the page's
+  address without its query string, title, main heading, submit button text and the form's field
+  kinds and labels, never what is typed into them (see "The Apply button's check" below).
+- For job postings you open, when "Match score on job pages" is on: the posting's address, title,
+  company, location and description (see "Job pages" below).
 
 The extension does not collect general browsing history for advertising. Content scripts are
 available across sites because employers use many different application domains. A fill starts
 on your request, an ApplyShortly application link, or continuation of a form already started.
 On the ApplyShortly website itself, the extension reads only whether the site is signed in, so
 its own sign-in follows the website's.
+
+Before it reads anything from a page, the extension shows a short data notice on its settings
+page (what it reads, where it goes, troubleshooting records and what it never collects) and waits
+until you choose "I agree". Until then it can sign in and show your account and AI settings, but
+it reads and sends nothing from web pages. The agreement is kept on this device with the notice's
+version; when what the extension sends changes, the new notice is shown once more.
 
 ## Where information goes
 
@@ -61,10 +72,43 @@ The server remains involved in account/profile access and saved-answer lookup.
 
 When “Send page screenshots to the AI” is enabled, agent-based planning may include a
 screenshot of the application tab. Platform AI routes it through ApplyShortly. Compatible
-custom endpoints receive it directly and apply their own retention terms. ApplyShortly does
-not store these screenshots. Rule based form assistant
+custom endpoints receive it directly and apply their own retention terms.
+
+With Platform AI, ApplyShortly may keep a troubleshooting record of an attempt when its operators
+turn troubleshooting records on: each planning turn's messages and actions (text typed into
+password fields removed), the field states without labels or values, up to eight recent
+screenshots (never of a sign-in page or a page with a password field), the page's own console
+and network error messages (addresses without query strings), and why a run stopped early, such
+as a closed tab or a reload. The extension sends these page facts with each planning request; they
+are not sent to the AI model. Records are encrypted, visible only to ApplyShortly administrators,
+and their contents are deleted after 7 days, as described in ApplyShortly's privacy policy under
+"Troubleshooting records". Nothing is recorded for a custom AI provider's planning turns. Rule based form assistant
 continues to use the server step endpoint. Planner session state uses Chrome session storage; platform gateway sessions keep short-lived billing, usage and retry state. User-approved
 answers may be saved to the answer bank. Employer pages can read filled values before submission.
+
+## Job pages (match score and tailoring)
+
+When "Match score on job pages" is on (the default) and you are signed in, the extension reads a
+page only to decide whether it is a single job posting. When it is, the extension sends that
+posting's address, title, company, location and description (at most 12,000 characters) to
+ApplyShortly. ApplyShortly saves the job to your account and scores it against your profile; the
+AI review of the match is free and within your plan's daily limit. Nothing is sent from pages that
+are not postings, from the ApplyShortly website, webmail or chat sites, from sites you hid the
+Apply button on, or from an unattended Autopilot window. The job stays out of Applications until
+you tailor a résumé, cover letter or summary for it, which uses AI credits.
+Turn this off in the sidebar's Settings tab or the settings page; "Check my match for this page" in the sidebar still works on request.
+
+## The Apply button's check
+
+When "Apply button on forms" is on (the default) and you are signed in and agreed to the data
+notice, the extension's own rules look for a form that may be a job application, and show the
+Apply button. Unless the form has a résumé/CV upload or an embedded applicant-tracking form, it
+then sends the page's address without its query string, its title, main heading, submit button
+text and the form's field kinds and labels to ApplyShortly AI (free) or, with My AI provider on,
+directly to your provider, which answers whether the form is a job application. When the answer
+is no, the button is hidden on that page. The answer is kept in the browser for the session, so a
+page is checked once. Values typed into the form are never sent. Nothing is sent from the
+ApplyShortly website, webmail or chat sites, or sites you hid the Apply button on.
 
 ## Autopilot windows
 

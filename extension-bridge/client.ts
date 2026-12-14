@@ -87,7 +87,7 @@ export interface FieldReport {
   [key: string]: unknown;
 }
 
-export type ExtensionEventKind = "opened" | "filled" | "submission_attempted" | "submitted" | "failed";
+export type ExtensionEventKind = "opened" | "filled" | "submission_attempted" | "submitted" | "failed" | "stopped";
 
 export interface ExtensionEvent {
   application_id: number;
@@ -96,10 +96,14 @@ export interface ExtensionEvent {
   filled_fields?: FieldReport[];
   unresolved_fields?: FieldReport[];
   note?: string | null;
-  /** With "failed": why it stopped (the platform's FailureCode, e.g. "agent_stuck"). */
+  /** With "failed" or "stopped": why it stopped (the platform's FailureCode, e.g. "agent_stuck"). */
   failure_code?: string | null;
   /** Opt-in: save learnable filled answers to AnswerBank when event is "submitted". */
   save_answers?: boolean;
+  /** The extension's package version, for the platform's troubleshooting records. */
+  runtime_version?: string | null;
+  /** The form agent's model session, so an outcome or stop joins that session's record. */
+  session_id?: string | null;
 }
 
 export interface ExtensionEventResult {
@@ -333,6 +337,8 @@ export class BridgeError extends Error {
     readonly status: number,
     message: string,
     readonly code?: string,
+    /** With `submission_unconfirmed`: the run whose outcome the user should verify. */
+    readonly runId?: number,
   ) {
     super(message);
   }
@@ -355,11 +361,12 @@ export class JobHuntBridge {
       },
     });
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { detail?: unknown; code?: unknown };
+      const body = (await res.json().catch(() => ({}))) as { detail?: unknown; code?: unknown; run_id?: unknown };
       throw new BridgeError(
         res.status,
         typeof body.detail === "string" ? body.detail : res.statusText,
         typeof body.code === "string" ? body.code : undefined,
+        typeof body.run_id === "number" && Number.isInteger(body.run_id) && body.run_id > 0 ? body.run_id : undefined,
       );
     }
     return (res.status === 204 ? undefined : await res.json()) as T;
@@ -462,6 +469,16 @@ export class JobHuntBridge {
     return this.request("/api/extension/agent/model", { method: "POST", body: JSON.stringify(body) });
   }
 
+  /** A submit attempt the page didn't confirm: one AI read of the page before and after the click. */
+  submitCheck(body: { application_id: number | null; url: string; before_text: string; after_text: string; screenshot?: string }): Promise<{ confirmed: boolean; verdict: "submitted" | "not_submitted" | "unclear"; evidence: string }> {
+    return this.request("/api/extension/agent/submit-check", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  /** Whether the form on the user's page is a job application (the Apply button's check). */
+  formCheck(body: { url: string; title: string; heading: string; submit_text: string; fields: Array<{ kind: string; label: string }> }): Promise<{ verdict: "application" | "not_application" | "unclear"; reason: string }> {
+    return this.request("/api/extension/form-check", { method: "POST", body: JSON.stringify(body) });
+  }
+
   diagnostic(body: {
     session_key: string; application_id?: number | null; runtime: 'extension';
     status?: 'running' | 'waiting' | 'failed' | 'submitted' | 'ready_for_review' | 'cancelled' | 'submission_unconfirmed' | 'interrupted';
@@ -479,4 +496,103 @@ export class JobHuntBridge {
   report(event: ExtensionEvent): Promise<ExtensionEventResult> {
     return this.request("/api/extension/events", { method: "POST", body: JSON.stringify(event) });
   }
+
+  // ---- the job card: the match score and tailoring for the job page the user is viewing ----
+
+  /** Stores the viewed job (no application) and gives its keyword/embedding score. */
+  checkJob(body: ExtensionJobCheck): Promise<ExtensionJobMatch> {
+    return this.request("/api/extension/jobs/check", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  jobMatch(jobId: number): Promise<ExtensionJobMatch> {
+    return this.request(`/api/extension/jobs/${jobId}`);
+  }
+
+  /** The AI score now, when `llm` was "available" (free, within the plan's daily limit). */
+  scoreJob(jobId: number): Promise<ExtensionJobMatch> {
+    return this.request(`/api/extension/jobs/${jobId}/score`, { method: "POST" });
+  }
+
+  /** Saves the job in Applications (status saved) so it can be tailored; idempotent. */
+  saveJob(jobId: number): Promise<ExtensionJobMatch> {
+    return this.request(`/api/extension/jobs/${jobId}/application`, { method: "POST" });
+  }
+
+  tailoring(applicationId: number): Promise<TailoringState> {
+    return this.request(`/api/extension/applications/${applicationId}/tailor`);
+  }
+
+  /** Writes a summary, cover letter or resume for this job. Uses AI credits (402 when out). */
+  tailor(applicationId: number, kind: "summary" | "cover-letter" | "resume"): Promise<{ text?: string; resume?: unknown; warnings: string[] }> {
+    return this.request(`/api/extension/applications/${applicationId}/tailor/${kind}`, {
+      method: "POST",
+      ...(kind === "summary" ? {} : { body: "{}" }),
+    });
+  }
+
+  /** Approve (true) or drop (false) the tailored resume for this application's uploads. */
+  approveResume(applicationId: number, approve: boolean): Promise<TailoringState> {
+    return this.request(`/api/extension/applications/${applicationId}/tailor/resume/approve`, { method: approve ? "POST" : "DELETE" });
+  }
+
+  /** Approve (true) or drop (false) the cover letter for this application's form fills. */
+  approveCoverLetter(applicationId: number, approve: boolean): Promise<TailoringState> {
+    return this.request(`/api/extension/applications/${applicationId}/tailor/cover-letter/approve`, { method: approve ? "POST" : "DELETE" });
+  }
+
+  /** The tailored resume draft or the cover letter as a PDF or Word file. */
+  async tailoredFile(applicationId: number, kind: "resume" | "cover-letter", format: "pdf" | "docx"): Promise<Blob> {
+    const res = await this.fetchImpl(
+      `${this.baseUrl.replace(/\/$/, "")}/api/extension/applications/${applicationId}/tailor/${kind}/file?format=${format}`,
+      { headers: { Authorization: `Bearer ${this.token}` } },
+    );
+    if (!res.ok) throw new BridgeError(res.status, "Nothing tailored yet");
+    return res.blob();
+  }
+}
+
+export interface ExtensionJobCheck {
+  url: string;
+  title?: string;
+  company?: string;
+  location?: string;
+  description?: string;
+  application_id?: number | null;
+}
+
+export interface TailoringState {
+  resume: unknown | null;
+  resume_approved: boolean;
+  resume_approved_at: string | null;
+  profile_changed: boolean;
+  analysis: unknown | null;
+  file_format: "pdf" | "docx";
+  /** False when the profile has no work history a tailored resume can be written from. */
+  has_work_history?: boolean;
+  /** The cover letter is used in forms and uploads; a generated draft isn't until approved. */
+  cover_letter_approved?: boolean;
+  /** Each draft's review warnings (claims the resume doesn't support). Older servers omit them. */
+  resume_warnings?: string[];
+  cover_letter_warnings?: string[];
+  summary_warnings?: string[];
+}
+
+export interface ExtensionJobMatch {
+  job_id: number;
+  title: string;
+  company: string;
+  location: string | null;
+  status: "scored" | "provisional" | "filtered" | "no_profile";
+  scores: { final: number | null; keyword: number | null; embedding: number | null; llm: number | null; weights: Record<string, number>; provisional: boolean } | null;
+  filter_reasons: string[];
+  matched_skills: string[];
+  missing_skills: string[];
+  fit_summary: string | null;
+  seniority_fit: string | null;
+  llm: "done" | "available" | "filtered" | "below_threshold" | "queued" | "cap_reached" | "unavailable";
+  llm_scores_left: number | null;
+  profile: { name: string | null; headline: string | null; years: number | null; top_skills: string[] } | null;
+  application: { id: number; status: string; tailored_summary: string | null; cover_letter: string | null; tailoring: TailoringState } | null;
+  billing_enabled: boolean;
+  credits: number;
 }

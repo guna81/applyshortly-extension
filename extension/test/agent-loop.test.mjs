@@ -1131,7 +1131,7 @@ test("an exhausted network retry pauses then preserves the request when resumed"
 test("a spent run limit stops with that reason instead of blaming the provider and retrying", async () => {
   let calls = 0;
   const agent = new Agent({ driver: {}, step: async () => { calls++; throw Object.assign(new Error("The form agent reached its run limit."), { status: 429 }); }, notify() {}, report() {} });
-  await assert.rejects(agent.planningStep({ request_id: "limit" }), /reached its limit for this application/);
+  await assert.rejects(agent.planningStep({ request_id: "limit" }), (error) => /reached its limit for this application/.test(error.message) && error.failure_code === "agent_budget");
   assert.equal(agent.paused, false);
   assert.ok(!/temporarily unavailable/.test(agent.log.join(" ")), agent.log.join(" "));
   assert.ok(calls <= 4, `${calls} calls`);
@@ -1727,4 +1727,22 @@ test("Agent: already_applied ends the run with status submitted and reports subm
   assert.deepEqual(reports, [["submitted", "already_applied", "Site confirms you have already applied.", "https://careers.example.com/apply"]]);
   assert.ok(updates.some((u) => u.status === "submitted" && u.message === "Site confirms you have already applied."));
   assert.deepEqual(driver.calls.at(-1), ["detach"]);
+});
+
+test("a run that ends without an outcome is reported once, with why", async () => {
+  const reports = [];
+  const make = () => new Agent({ driver: {}, step: async () => null, notify() {}, report: async (event, res) => { reports.push([event, res.failure_code]); } });
+  const stopped = make();
+  stopped.stop("The tab was closed.", "tab_closed");
+  stopped.stop("Again.");
+  make().stop();
+  make().stop("Restarted.", null);
+  const gaveUp = make();
+  gaveUp.last = { question: { kind: "blocker", reason: "agent_gave_up" } };
+  gaveUp.stop("The page was reloaded.", "page_reloaded");
+  const ready = make();
+  ready.status = "ready";
+  ready.stop();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(reports, [["stopped", "tab_closed"], ["stopped", "cancelled"], ["stopped", "agent_gave_up"]]);
 });

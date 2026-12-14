@@ -11,11 +11,11 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["src/page-control/phone.js", "src/rule-based/profile-answer.js", "src/rule-based/answers.js", "src/page-control/dom.js", "src/shared/ui/panel-model.js", "src/shared/ui/panel-view.js", "src/shared/ui/content.js"],
+      "js": ["src/page-control/phone.js", "src/rule-based/profile-answer.js", "src/rule-based/answers.js", "src/page-control/dom.js", "src/shared/ui/panel-model.js", "src/shared/ui/job-card.js", "src/shared/ui/panel-view.js", "src/shared/ui/content.js"],
       "run_at": "document_idle"
     }
   ],
-  "action": { "default_popup": "src/ui/popup.html", "default_title": "ApplyShortly Form Assistant", "default_icon": "icons/icon-48.png" },
+  "action": { "default_title": "ApplyShortly Form Assistant", "default_icon": "icons/icon-48.png" },
   "commands": {
     "autofill": { "suggested_key": { "default": "Alt+Shift+F" }, "description": "Autofill this page" }
   },

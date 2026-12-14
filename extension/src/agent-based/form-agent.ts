@@ -6,6 +6,7 @@
 // The plan goes to the loop (page-control/loop.js), which runs the actions and sends back their results with the next page snapshot; those
 // results become the tool results for the model's earlier calls. All state is plain JSON, saved after every step (`options.onState`)
 // so a rebuilt agent (`options.state`) carries on with the same history.
+import { turnDiagnostic } from "../shared/turn-diagnostic.js";
 import { addTypedLinks, fetchPage as readPage, isTypedLink, normalizeLink } from "../shared/web-fetch.js";
 import { createGuards, newGuardState, questionKey } from "./agent-guards.js";
 import { buildSystem, snapshotText, snapElement, stubText } from "./agent-prompt.js";
@@ -211,7 +212,8 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   /** The agent could not go on: hand the form back with the agent's own last words, nothing made up here. */
   const handBack = () => ({
     status: "ask_user",
-    question: { kind: "blocker", text: "The agent could not continue. Check the form on the page and resume when ready." },
+    // `reason` marks the hand-back for troubleshooting records only (a run stopped after it).
+    question: { kind: "blocker", text: "The agent could not continue. Check the form on the page and resume when ready.", reason: "agent_gave_up" },
   });
 
   const State = Annotation.Root({
@@ -258,7 +260,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       }
       st.tokens += Math.ceil((system.length + last.text.length + JSON.stringify(history).length) / 4);
       const raw = await request(config, [{ role: "system", content: system }, { role: "user", content: last.text }], MAX_TOKENS,
-        { images, native_tools: true, history, results: toWire(last).results });
+        { images, native_tools: true, history, results: toWire(last).results, diagnostic: turnDiagnostic(obs, st.messages.length) });
       const reply = typeof raw === "string" ? { text: raw, tool_calls: [] } : raw ?? {};
       if (reply.tool_calls_unsupported) throw new Error("This AI provider cannot call tools, which the form agent needs. Choose another provider in the extension settings.");
       ctx.turns += 1; ctx.shot = false;

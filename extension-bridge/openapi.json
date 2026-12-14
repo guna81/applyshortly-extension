@@ -787,6 +787,16 @@
             ],
             "title": "Application Id"
           },
+          "diagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentTurnDiagnostic"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "history": {
             "items": {
               "$ref": "#/components/schemas/AgentHistoryMessage"
@@ -1471,6 +1481,112 @@
         "title": "AgentToolResult",
         "type": "object"
       },
+      "AgentTurnDiagnostic": {
+        "additionalProperties": false,
+        "description": "Troubleshooting facts about the page this turn was planned on. Never sent to the model;\nstored only when browser diagnostics are enabled.",
+        "properties": {
+          "console": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 50,
+            "title": "Console",
+            "type": "array"
+          },
+          "network": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 50,
+            "title": "Network",
+            "type": "array"
+          },
+          "page_url": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Page Url",
+            "type": "string"
+          },
+          "password_refs": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Password Refs",
+            "type": "array"
+          },
+          "runtime_version": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Version"
+          },
+          "sensitive": {
+            "default": false,
+            "title": "Sensitive",
+            "type": "boolean"
+          },
+          "step": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Step",
+            "type": "integer"
+          },
+          "structure": {
+            "items": {
+              "$ref": "#/components/schemas/AgentTurnElement"
+            },
+            "maxItems": 400,
+            "title": "Structure",
+            "type": "array"
+          }
+        },
+        "title": "AgentTurnDiagnostic",
+        "type": "object"
+      },
+      "AgentTurnElement": {
+        "additionalProperties": false,
+        "description": "One form control's state, without its label or value.",
+        "properties": {
+          "checked": {
+            "default": false,
+            "title": "Checked",
+            "type": "boolean"
+          },
+          "invalid": {
+            "default": false,
+            "title": "Invalid",
+            "type": "boolean"
+          },
+          "required": {
+            "default": false,
+            "title": "Required",
+            "type": "boolean"
+          },
+          "role": {
+            "default": "other",
+            "maxLength": 40,
+            "title": "Role",
+            "type": "string"
+          },
+          "value_present": {
+            "default": false,
+            "title": "Value Present",
+            "type": "boolean"
+          }
+        },
+        "title": "AgentTurnElement",
+        "type": "object"
+      },
       "AnswerSuggestionOut": {
         "properties": {
           "answer": {
@@ -1600,6 +1716,99 @@
         "title": "AssistantResponse",
         "type": "object"
       },
+      "CertificationItem": {
+        "properties": {
+          "issuer": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuer"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "maximum": 2100.0,
+                "minimum": 1950.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CertificationItem",
+        "type": "object"
+      },
+      "CoverLetterRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cover_requirements": {
+            "default": false,
+            "title": "Cover Requirements",
+            "type": "boolean"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions"
+          },
+          "max_words": {
+            "anyOf": [
+              {
+                "maximum": 600.0,
+                "minimum": 80.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Words"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "enum": [
+                  "neutral",
+                  "warm",
+                  "direct",
+                  "formal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tone"
+          }
+        },
+        "title": "CoverLetterRequest",
+        "type": "object"
+      },
       "DiagnosticBatch": {
         "additionalProperties": false,
         "properties": {
@@ -1647,6 +1856,16 @@
             ],
             "title": "Failure Code"
           },
+          "page_errors": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PageErrors"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "page_url": {
             "default": "",
             "maxLength": 2000,
@@ -1685,6 +1904,18 @@
               }
             ],
             "title": "Screenshot At"
+          },
+          "screenshot_sequence": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Screenshot Sequence"
           },
           "session_key": {
             "maxLength": 150,
@@ -1770,6 +2001,70 @@
           "kind"
         ],
         "title": "DiagnosticEvent",
+        "type": "object"
+      },
+      "EducationItem": {
+        "properties": {
+          "degree": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degree"
+          },
+          "end_year": {
+            "anyOf": [
+              {
+                "maximum": 2100.0,
+                "minimum": 1950.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Year"
+          },
+          "field_of_study": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Of Study"
+          },
+          "institution": {
+            "maxLength": 200,
+            "title": "Institution",
+            "type": "string"
+          },
+          "start_year": {
+            "anyOf": [
+              {
+                "maximum": 2100.0,
+                "minimum": 1950.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Year"
+          }
+        },
+        "required": [
+          "institution"
+        ],
+        "title": "EducationItem",
         "type": "object"
       },
       "ExtensionAIIn": {
@@ -2233,7 +2528,8 @@
               "filled",
               "submission_attempted",
               "submitted",
-              "failed"
+              "failed",
+              "stopped"
             ],
             "title": "Event",
             "type": "string"
@@ -2272,10 +2568,34 @@
             ],
             "title": "Note"
           },
+          "runtime_version": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Version"
+          },
           "save_answers": {
             "default": false,
             "title": "Save Answers",
             "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9_-]{16,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
           },
           "unresolved_fields": {
             "items": {
@@ -2364,6 +2684,267 @@
           "kind"
         ],
         "title": "ExtensionFormField",
+        "type": "object"
+      },
+      "ExtensionJobApplication": {
+        "properties": {
+          "cover_letter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Letter"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tailored_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tailored Summary"
+          },
+          "tailoring": {
+            "$ref": "#/components/schemas/TailoringOut"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "tailored_summary",
+          "cover_letter",
+          "tailoring"
+        ],
+        "title": "ExtensionJobApplication",
+        "type": "object"
+      },
+      "ExtensionJobCheck": {
+        "additionalProperties": false,
+        "description": "The job page the user is viewing, as the extension read it in their browser.",
+        "properties": {
+          "application_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Id"
+          },
+          "company": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Company",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 12000,
+            "title": "Description",
+            "type": "string"
+          },
+          "location": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Location",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 8,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "ExtensionJobCheck",
+        "type": "object"
+      },
+      "ExtensionJobMatch": {
+        "properties": {
+          "application": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExtensionJobApplication"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_enabled": {
+            "title": "Billing Enabled",
+            "type": "boolean"
+          },
+          "company": {
+            "title": "Company",
+            "type": "string"
+          },
+          "credits": {
+            "title": "Credits",
+            "type": "number"
+          },
+          "filter_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Filter Reasons",
+            "type": "array"
+          },
+          "fit_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fit Summary"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "integer"
+          },
+          "llm": {
+            "enum": [
+              "done",
+              "available",
+              "filtered",
+              "below_threshold",
+              "queued",
+              "cap_reached",
+              "unavailable"
+            ],
+            "title": "Llm",
+            "type": "string"
+          },
+          "llm_scores_left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Scores Left"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "matched_skills": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Matched Skills",
+            "type": "array"
+          },
+          "missing_skills": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Skills",
+            "type": "array"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExtensionProfileGlance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scores": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScoreBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seniority_fit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seniority Fit"
+          },
+          "status": {
+            "enum": [
+              "scored",
+              "provisional",
+              "filtered",
+              "no_profile"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "title",
+          "company",
+          "location",
+          "status",
+          "scores",
+          "filter_reasons",
+          "matched_skills",
+          "missing_skills",
+          "fit_summary",
+          "seniority_fit",
+          "llm",
+          "llm_scores_left",
+          "profile",
+          "application",
+          "billing_enabled",
+          "credits"
+        ],
+        "title": "ExtensionJobMatch",
         "type": "object"
       },
       "ExtensionPageJob": {
@@ -2758,6 +3339,58 @@
         "title": "ExtensionProfile",
         "type": "object"
       },
+      "ExtensionProfileGlance": {
+        "properties": {
+          "headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headline"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "top_skills": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Top Skills",
+            "type": "array"
+          },
+          "years": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Years"
+          }
+        },
+        "required": [
+          "name",
+          "headline",
+          "years",
+          "top_skills"
+        ],
+        "title": "ExtensionProfileGlance",
+        "type": "object"
+      },
       "ExtensionTrackApplication": {
         "additionalProperties": false,
         "properties": {
@@ -2786,6 +3419,90 @@
         "title": "ExtensionTrackApplication",
         "type": "object"
       },
+      "FormCheckField": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "default": "",
+            "maxLength": 20,
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "title": "FormCheckField",
+        "type": "object"
+      },
+      "FormCheckIn": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FormCheckField"
+            },
+            "maxItems": 200,
+            "title": "Fields",
+            "type": "array"
+          },
+          "heading": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Heading",
+            "type": "string"
+          },
+          "submit_text": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Submit Text",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 8,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "FormCheckIn",
+        "type": "object"
+      },
+      "FormCheckOut": {
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "application",
+              "not_application",
+              "unclear"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict",
+          "reason"
+        ],
+        "title": "FormCheckOut",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2797,6 +3514,33 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "LanguageItem": {
+        "properties": {
+          "language": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Language",
+            "type": "string"
+          },
+          "proficiency": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proficiency"
+          }
+        },
+        "required": [
+          "language"
+        ],
+        "title": "LanguageItem",
         "type": "object"
       },
       "Link": {
@@ -2822,6 +3566,32 @@
         "title": "Link",
         "type": "object"
       },
+      "PageErrors": {
+        "additionalProperties": false,
+        "description": "Console and network errors the page produced (URLs already cut to origin and path).",
+        "properties": {
+          "console": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 50,
+            "title": "Console",
+            "type": "array"
+          },
+          "network": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 50,
+            "title": "Network",
+            "type": "array"
+          }
+        },
+        "title": "PageErrors",
+        "type": "object"
+      },
       "ProviderKeyStatus": {
         "properties": {
           "model": {
@@ -2843,6 +3613,512 @@
           "model"
         ],
         "title": "ProviderKeyStatus",
+        "type": "object"
+      },
+      "Requirement": {
+        "properties": {
+          "evidence": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "in_cover_letter": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Cover Letter"
+          },
+          "in_tailored_resume": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Tailored Resume"
+          },
+          "must_have": {
+            "default": true,
+            "title": "Must Have",
+            "type": "boolean"
+          },
+          "resume_support": {
+            "enum": [
+              "strong",
+              "partial",
+              "none"
+            ],
+            "title": "Resume Support",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 300,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "resume_support"
+        ],
+        "title": "Requirement",
+        "type": "object"
+      },
+      "RequirementReport": {
+        "properties": {
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "#/components/schemas/Requirement"
+            },
+            "maxItems": 12,
+            "title": "Requirements",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at"
+        ],
+        "title": "RequirementReport",
+        "type": "object"
+      },
+      "ResumeDraftOut": {
+        "properties": {
+          "resume": {
+            "$ref": "#/components/schemas/TailoredResume"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resume",
+          "warnings"
+        ],
+        "title": "ResumeDraftOut",
+        "type": "object"
+      },
+      "ResumeTailorRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "instructions": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions"
+          }
+        },
+        "title": "ResumeTailorRequest",
+        "type": "object"
+      },
+      "ScoreBreakdown": {
+        "properties": {
+          "embedding": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding"
+          },
+          "final": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keyword"
+          },
+          "llm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm"
+          },
+          "provisional": {
+            "title": "Provisional",
+            "type": "boolean"
+          },
+          "weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Weights",
+            "type": "object"
+          }
+        },
+        "required": [
+          "final",
+          "keyword",
+          "embedding",
+          "llm",
+          "weights",
+          "provisional"
+        ],
+        "title": "ScoreBreakdown",
+        "type": "object"
+      },
+      "SubmitCheckIn": {
+        "additionalProperties": false,
+        "properties": {
+          "after_text": {
+            "maxLength": 60000,
+            "title": "After Text",
+            "type": "string"
+          },
+          "application_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Id"
+          },
+          "before_text": {
+            "default": "",
+            "maxLength": 60000,
+            "title": "Before Text",
+            "type": "string"
+          },
+          "screenshot": {
+            "anyOf": [
+              {
+                "maxLength": 4000000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Screenshot"
+          },
+          "url": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "after_text"
+        ],
+        "title": "SubmitCheckIn",
+        "type": "object"
+      },
+      "SubmitCheckOut": {
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "evidence": {
+            "title": "Evidence",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "submitted",
+              "not_submitted",
+              "unclear"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirmed",
+          "verdict",
+          "evidence"
+        ],
+        "title": "SubmitCheckOut",
+        "type": "object"
+      },
+      "TailoredResume": {
+        "additionalProperties": false,
+        "description": "A resume rewritten for one job. Contact details are not stored here: they come from\nthe profile when the file is rendered.",
+        "properties": {
+          "certifications": {
+            "items": {
+              "$ref": "#/components/schemas/CertificationItem"
+            },
+            "maxItems": 30,
+            "title": "Certifications",
+            "type": "array"
+          },
+          "education": {
+            "items": {
+              "$ref": "#/components/schemas/EducationItem"
+            },
+            "maxItems": 20,
+            "title": "Education",
+            "type": "array"
+          },
+          "experience": {
+            "items": {
+              "$ref": "#/components/schemas/TailoredRole"
+            },
+            "maxItems": 30,
+            "title": "Experience",
+            "type": "array"
+          },
+          "languages": {
+            "items": {
+              "$ref": "#/components/schemas/LanguageItem"
+            },
+            "maxItems": 20,
+            "title": "Languages",
+            "type": "array"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "maxItems": 10,
+            "title": "Links",
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "maxLength": 120,
+              "type": "string"
+            },
+            "maxItems": 60,
+            "title": "Skills",
+            "type": "array"
+          },
+          "summary": {
+            "default": "",
+            "maxLength": 1500,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "title": "TailoredResume",
+        "type": "object"
+      },
+      "TailoredRole": {
+        "properties": {
+          "company": {
+            "maxLength": 200,
+            "title": "Company",
+            "type": "string"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "examples": [
+                  "2021-06"
+                ],
+                "pattern": "^\\d{4}(-\\d{2})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          },
+          "highlights": {
+            "items": {
+              "maxLength": 600,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Highlights",
+            "type": "array"
+          },
+          "is_current": {
+            "default": false,
+            "title": "Is Current",
+            "type": "boolean"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "examples": [
+                  "2021-06"
+                ],
+                "pattern": "^\\d{4}(-\\d{2})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "title": {
+            "maxLength": 200,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "company",
+          "title"
+        ],
+        "title": "TailoredRole",
+        "type": "object"
+      },
+      "TailoringOut": {
+        "properties": {
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RequirementReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cover_letter_approved": {
+            "title": "Cover Letter Approved",
+            "type": "boolean"
+          },
+          "cover_letter_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Cover Letter Warnings",
+            "type": "array"
+          },
+          "file_format": {
+            "enum": [
+              "pdf",
+              "docx"
+            ],
+            "title": "File Format",
+            "type": "string"
+          },
+          "has_work_history": {
+            "title": "Has Work History",
+            "type": "boolean"
+          },
+          "profile_changed": {
+            "title": "Profile Changed",
+            "type": "boolean"
+          },
+          "resume": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TailoredResume"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resume_approved": {
+            "title": "Resume Approved",
+            "type": "boolean"
+          },
+          "resume_approved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume Approved At"
+          },
+          "resume_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Resume Warnings",
+            "type": "array"
+          },
+          "summary_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Summary Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resume",
+          "resume_approved",
+          "resume_approved_at",
+          "profile_changed",
+          "has_work_history",
+          "cover_letter_approved",
+          "analysis",
+          "file_format",
+          "resume_warnings",
+          "cover_letter_warnings",
+          "summary_warnings"
+        ],
+        "title": "TailoringOut",
         "type": "object"
       },
       "ValidationError": {
@@ -2883,6 +4159,27 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "app__schemas__tailoring__DraftOut": {
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "text",
+          "warnings"
+        ],
+        "title": "DraftOut",
         "type": "object"
       }
     },
@@ -3209,6 +4506,66 @@
           }
         },
         "summary": "Step",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/agent/submit-check": {
+      "post": {
+        "description": "A submit attempt the page didn't confirm: one AI read of the page before and after.\n\nOnly reports what the page shows; the extension marks the application submitted itself,\nthrough its usual report, only when `confirmed` is true.",
+        "operationId": "extensionAgentSubmitCheck",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitCheckOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit Check",
         "tags": [
           "extension"
         ]
@@ -3755,7 +5112,7 @@
     },
     "/api/extension/applications/{application_id}/cover-letter": {
       "get": {
-        "description": "This application's cover letter as a PDF or DOCX file.",
+        "description": "This application's approved cover letter as a PDF or DOCX file (404 for a draft).",
         "operationId": "extensionApplicationCoverLetter",
         "parameters": [
           {
@@ -3852,6 +5209,657 @@
           }
         },
         "summary": "Application Resume",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/tailor": {
+      "get": {
+        "operationId": "extensionGetTailoring",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailoringOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Tailoring",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/tailor/cover-letter": {
+      "post": {
+        "operationId": "extensionTailorCoverLetter",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CoverLetterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/app__schemas__tailoring__DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "402": {
+            "description": "No AI credits left"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "AI provider unavailable"
+          }
+        },
+        "summary": "Tailor Cover Letter",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/tailor/cover-letter/approve": {
+      "delete": {
+        "operationId": "extensionUnapproveCoverLetter",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailoringOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unapprove Cover Letter",
+        "tags": [
+          "extension"
+        ]
+      },
+      "post": {
+        "description": "Use the cover letter in this application's forms and uploads.",
+        "operationId": "extensionApproveCoverLetter",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailoringOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve Cover Letter",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/tailor/cover-letter/file": {
+      "get": {
+        "operationId": "extensionDownloadTailoredCoverLetter",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pdf",
+                    "docx"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Format"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {},
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Cover Letter",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/tailor/resume": {
+      "post": {
+        "description": "Draft a tailored resume. It is uploaded only after the user approves it.",
+        "operationId": "extensionTailorResume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeTailorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeDraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "402": {
+            "description": "No AI credits left"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "AI provider unavailable"
+          }
+        },
+        "summary": "Tailor Resume",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/tailor/resume/approve": {
+      "delete": {
+        "operationId": "extensionUnapproveTailoredResume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailoringOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unapprove Resume",
+        "tags": [
+          "extension"
+        ]
+      },
+      "post": {
+        "operationId": "extensionApproveTailoredResume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailoringOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve Resume",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/tailor/resume/file": {
+      "get": {
+        "description": "The tailored resume draft, approved or not, so the user can read it before using it.",
+        "operationId": "extensionDownloadTailoredResume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pdf",
+                    "docx"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Format"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {},
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Resume",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/applications/{application_id}/tailor/summary": {
+      "post": {
+        "operationId": "extensionTailorSummary",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/app__schemas__tailoring__DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "402": {
+            "description": "No AI credits left"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "AI provider unavailable"
+          }
+        },
+        "summary": "Tailor Summary",
         "tags": [
           "extension"
         ]
@@ -4112,6 +6120,305 @@
           }
         },
         "summary": "Event",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/form-check": {
+      "post": {
+        "description": "Whether the form on the user's page is a job application (one fast model call, free).\nThe extension hides its Apply button only on \"not_application\".",
+        "operationId": "extensionFormCheck",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormCheckOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "AI check unavailable; ask again later"
+          }
+        },
+        "summary": "Form Check",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/jobs/check": {
+      "post": {
+        "description": "The job page the user opened: stored as a job (no application) and given its\nkeyword/embedding score. Call /jobs/{id}/score next when `llm` is \"available\".",
+        "operationId": "extensionCheckJob",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtensionJobCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtensionJobMatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check Job",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/jobs/{job_id}": {
+      "get": {
+        "operationId": "extensionJobMatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtensionJobMatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Job Match",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/jobs/{job_id}/application": {
+      "post": {
+        "description": "Save the job in Applications (status saved) so it can be tailored; idempotent.",
+        "operationId": "extensionSaveJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtensionJobMatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Job",
+        "tags": [
+          "extension"
+        ]
+      }
+    },
+    "/api/extension/jobs/{job_id}/score": {
+      "post": {
+        "description": "AI-score this job now, within the plan's daily limit (free; no credits).",
+        "operationId": "extensionScoreJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtensionJobMatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Score Job",
         "tags": [
           "extension"
         ]

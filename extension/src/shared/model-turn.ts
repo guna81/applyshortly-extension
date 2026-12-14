@@ -8,6 +8,8 @@ export interface LookOptions {
   results?: unknown[];
   allow_js?: boolean;
   tool_names?: string[];
+  /** Page facts for the platform's troubleshooting records; never sent to the model. */
+  diagnostic?: unknown;
   [key: string]: unknown;
 }
 
@@ -24,5 +26,6 @@ export function modelBody(
     ...(Array.isArray(look.results) && look.results.length ? { results: look.results } : {}),
     ...(look.allow_js === true ? { allow_js: true } : {}),
     ...(Array.isArray(look.tool_names) ? { tool_names: look.tool_names } : {}),
+    ...(look.diagnostic && typeof look.diagnostic === "object" ? { diagnostic: look.diagnostic } : {}),
   };
 }

@@ -19,7 +19,7 @@ const FORM = `
     </fieldset>
   </form>`;
 
-function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), app = { title: "Engineer", company_name: "Acme" }, context, hello, agentStatus, panelPreference, url = "https://jobs.example/apply", openPanel = true } = {}) {
+function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), app = { title: "Engineer", company_name: "Acme" }, context, hello, agentStatus, panelPreference, formCheck, url = "https://jobs.example/apply" } = {}) {
   const dom = new JSDOM(`<!doctype html><body>${form}</body>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
   const win = dom.window;
   win.CSS = { escape: (s) => String(s).replace(/["\\]/g, "\\$&") };
@@ -29,17 +29,6 @@ function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), ap
   const attach = win.Element.prototype.attachShadow;
   win.Element.prototype.attachShadow = function () {
     const shadow = attach.call(this, { mode: "open" });
-    // The panel starts compact. Most tests read the full panel, so expand it once the way a
-    // user would: with the size button, the first time the compact panel shows.
-    if (openPanel) {
-      const opener = new win.MutationObserver(() => {
-        const toggle = shadow.querySelector('.p.compact [data-act="compact"]');
-        if (!toggle) return;
-        opener.disconnect();
-        toggle.click();
-      });
-      opener.observe(shadow, { childList: true, subtree: true });
-    }
     return shadow;
   };
 
@@ -57,11 +46,22 @@ function panelPage(assist, { form = FORM, suggest = () => ({ answer: null }), ap
     assist: (msg) => assist(msg),
     webSession: () => ({ connected: true }),
     openProfile: () => true,
+    openOptions: () => true,
     agentStart: () => ({ started: true, appId: 5 }),
     agentControl: () => true,
     agentStatus: agentStatus ?? (() => null),
     launcherHideSite: () => true,
     launcherTurnOff: () => true,
+    formCheck: formCheck ?? (() => "unclear"),
+    // The sidebar's settings live in the extension (pages can't read its storage): read and written here.
+    panelPrefs: (msg) => {
+      if (msg.set) Object.assign(saved, msg.set);
+      return { autoApply: saved.autoApply === true, aiDrafts: saved.aiDrafts !== false, fillOptional: saved.fillOptional !== false,
+        autoShowLauncher: saved.autoShowLauncher !== false, autoCheckJobs: saved.autoCheckJobs !== false, extensionEngine: saved.extensionEngine ?? "auto", theme: saved.theme ?? null, edgePos: saved.edgePos ?? null };
+    },
+    panelStatus: () => ({ configured: true, connected: true, name: "Ada", credits: 30, provider: "ApplyShortly AI", dataNotice: true, hasProfile: true, resumeReady: true, contactReady: true, app: null, shortcut: "Alt+Shift+F" }),
+    openApplications: () => true,
+    openAddJob: () => true,
   };
   const respond = async (msg) => {
     sent.push(plain(msg));
@@ -147,7 +147,9 @@ test("the assistant asks the open question, offers its options, and fills the an
   const page = panelPage(() => ({ reply: "Updated your name.", updates: {}, warnings: [], done: true, choices: [] }));
   page.start();
   const greeting = (await until(() => page.shadow()?.querySelector(".bubble.assistant"), "greeting")).textContent;
-  assert.equal(page.shadow().querySelector('[role="tab"]'), null); // the panel has no tabs, only the assistant
+  // Without a job card there is only the chat: no tab bar (Tailor needs a job); Settings is the header's gear.
+  assert.deepEqual([...page.shadow().querySelectorAll('[role="tab"]')].map((t) => t.textContent), []);
+  assert.ok(page.shadow().querySelector('.h [data-tab="settings"]'));
   assert.equal(greeting, "One question needs your answer before you can submit.");
   // Like the website's chat: a bot avatar, and the question as a card with its options.
   assert.ok(page.shadow().querySelector(".turn .avatar svg"));
@@ -538,59 +540,52 @@ test("the countdown ticks in place: Cancel keeps focus and is announced once", a
   await tick(200);
 });
 
-test("the panel starts compact and opens in full by itself only when the agent needs an answer", async () => {
+test("a run opens the sidebar; closed, it reopens by itself only for a new question", async () => {
   const page = panelPage(() => null, {
-    openPanel: false,
     context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
   });
   page.start();
   await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
-  const compact = () => page.shadow().querySelector(".p")?.classList.contains("compact");
+  const closed = () => !page.shadow()?.querySelector(".p");
   page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"] });
   await tick(20);
-  assert.ok(compact(), "working: compact");
+  assert.ok(page.shadow().querySelector(".p.side .composer"), "working: the sidebar, with the chat");
+
+  // Closed by the user while it works: nothing on the page; the run goes on.
+  page.shadow().querySelector('[aria-label="Close"]').click();
+  assert.ok(closed());
+  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], field_answered: 3, field_total: 9 });
+  await tick(20);
+  assert.ok(closed(), "progress alone doesn't reopen it");
 
   const ask = { kind: "question", text: "Willing to relocate?" };
   page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: ask });
-  await until(() => page.shadow().querySelector(".p:not(.compact) .composer"), "full panel for a question");
+  await until(() => page.shadow()?.querySelector(".p.side .composer"), "sidebar for a question");
 
-  // Made compact by the user: the same question doesn't expand it, a new one does.
-  page.shadow().querySelector('[data-act="compact"]').click();
-  assert.ok(compact());
+  // Closed again: the same question doesn't reopen it, a new one does, and so does the toolbar icon.
+  page.shadow().querySelector('[aria-label="Close"]').click();
+  assert.ok(closed());
   page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: ask });
   await tick(20);
-  assert.ok(compact());
+  assert.ok(closed());
+  page.message({ type: "openSidebar" });
+  await until(() => !closed(), "the toolbar icon opens it");
+  page.shadow().querySelector('[aria-label="Close"]').click();
   page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: { kind: "question", text: "Notice period?" } });
-  await until(() => !compact(), "expanded for the next question");
+  await until(() => !closed(), "reopened for the next question");
 
-  // Answered, and the next question follows quickly: the panel stays full the whole time, no flash shut.
-  const shapes = [];
+  // Answered, and the next question follows quickly: the sidebar stays open the whole time.
   page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name", "Answered notice period"] });
   await tick(20);
-  shapes.push(compact());
+  assert.ok(!closed());
   page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: { kind: "question", text: "Start date?" } });
   await tick(20);
-  shapes.push(compact());
-  assert.deepEqual(shapes, [false, false], "stays full between two questions");
-
-  // Once opened for a question, it stays open while the agent works instead of collapsing between questions.
-  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name", "Answered start date"] });
-  await tick(20);
-  assert.ok(!compact(), "not straight after the answer");
-  await tick(4200);
-  assert.ok(!compact(), "stays open while working after a question");
-
-  // Shrunk to the floating button: a new question opens it too.
-  page.shadow().querySelector('[aria-label="Minimise"]').click();
-  assert.ok(page.shadow().querySelector(".pill"));
-  page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], question: { kind: "question", text: "Salary?" } });
-  await until(() => page.shadow().querySelector(".p:not(.compact)"), "opened from the floating button");
+  assert.ok(!closed());
   page.win.close();
 });
 
-test("a booted run shows the compact panel while applying even if an earlier run was minimised", async () => {
+test("a booted run opens the sidebar even if an earlier run was folded away", async () => {
   const page = panelPage(() => null, {
-    openPanel: false,
     panelPreference: () => true,
     hello: () => ({ mode: "apply", appId: 5 }),
     context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
@@ -598,34 +593,32 @@ test("a booted run shows the compact panel while applying even if an earlier run
   await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
   page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"] });
   await tick(20);
-  assert.equal(page.shadow().querySelector(".pill"), null, "no floating button while applying");
-  assert.ok(page.shadow().querySelector(".p.compact"), "compact panel shown while applying");
+  assert.equal(page.shadow().querySelector(".pill"), null, "not folded while applying");
+  assert.ok(page.shadow().querySelector(".p.side"), "the sidebar shown while applying");
   page.win.close();
 });
 
 test("a click survives an agent update between press and release", async () => {
   const page = panelPage(() => null, {
-    openPanel: false,
     context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
   });
   page.start();
   await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
   page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name"], field_done: 1, field_total: 9 });
-  const toggle = await until(() => page.shadow().querySelector('[data-act="compact"]'), "panel");
-  toggle.dispatchEvent(new page.win.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+  const sw = await until(() => page.shadow().querySelector('.act [data-opt="autoApply"]'), "sidebar");
+  sw.dispatchEvent(new page.win.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
   page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Full name", "Filled Email"], field_done: 2, field_total: 9 });
   await tick(20);
-  assert.ok(toggle.isConnected, "not replaced while pressed");
-  toggle.dispatchEvent(new page.win.MouseEvent("pointerup", { bubbles: true, button: 0 }));
-  toggle.click();
-  assert.ok(!page.shadow().querySelector(".p").classList.contains("compact"), "the click landed");
+  assert.ok(sw.isConnected, "not replaced while pressed");
+  sw.dispatchEvent(new page.win.MouseEvent("pointerup", { bubbles: true, button: 0 }));
+  sw.click();
+  assert.equal(page.shadow().querySelector('.act [data-opt="autoApply"]').getAttribute("aria-pressed"), "true", "the click landed");
   await tick(20);
   page.win.close();
 });
 
 test("holding the panel during a fill makes the agent wait until the user lets go", async () => {
   const page = panelPage(() => null, {
-    openPanel: false,
     context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
   });
   page.start();
@@ -649,52 +642,26 @@ test("holding the panel during a fill makes the agent wait until the user lets g
   page.win.close();
 });
 
-test("the floating button can be dragged without opening, and keeps its place", async () => {
-  const page = panelPage(() => null, {
-    openPanel: false,
-    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
-  });
-  page.start();
-  await until(() => page.sent.filter((m) => m.type === "agentStart"), "agent start");
-  (await until(() => page.shadow().querySelector('[aria-label="Minimise"]'), "panel")).click();
-  const pill = await until(() => page.shadow().querySelector(".pill"), "floating button");
-  pill.setPointerCapture = () => {};
-  const at = (type, x, y) => pill.dispatchEvent(new page.win.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
-  at("pointerdown", 900, 700);
-  at("pointermove", 600, 300);
-  // The agent reports mid-drag: the button being dragged stays put.
-  page.message({ type: "agentUpdate", status: "running", agent_engine: "ai_led", appId: 5, log: ["Filled Email"] });
-  await tick(10);
-  assert.ok(pill.isConnected, "not replaced while dragging");
-  at("pointerup", 600, 300);
-  pill.click(); // the release after a drag
-  assert.equal(page.shadow().querySelector(".p"), null, "a drag is not a click");
-  assert.equal(pill.style.top !== "" && pill.style.left !== "", true);
-  await tick(10);
-  assert.ok(page.saved.panelPos && Number.isFinite(page.saved.panelPos.left));
-  // A plain click still opens it.
-  page.shadow().querySelector(".pill").click();
-  assert.ok(page.shadow().querySelector(".p"));
-  page.win.close();
-});
-
-test("the panel can shrink, starts compact on a new page, and has no left/right dock button", async () => {
+test("the sidebar's header has Settings and Close: × and Esc hide it, the toolbar icon brings it back", async () => {
   const page = panelPage(() => ({}), { form: AUTO_FORM });
   page.start();
-  await until(() => page.shadow()?.querySelector(".composer"), "panel");
-  const act = (name) => page.shadow().querySelector(`[data-act="${name}"]`);
-  assert.equal(act("dock"), null);
-  act("compact").click();
-  assert.ok(page.shadow().querySelector(".p").classList.contains("compact"));
-  assert.equal(act("compact").getAttribute("aria-pressed"), "true");
-
-  // A new page starts compact, docked right even if "left" was stored earlier.
-  const next = panelPage(() => ({}), { form: AUTO_FORM, openPanel: false });
-  Object.assign(next.saved, page.saved, { panelDock: "left" });
-  next.start();
-  await until(() => next.shadow()?.querySelector(".p"), "panel");
-  assert.ok(!next.shadow().querySelector(".p").classList.contains("left"));
-  assert.ok(next.shadow().querySelector(".p").classList.contains("compact"));
+  await until(() => page.shadow()?.querySelector(".composer"), "sidebar");
+  assert.ok(page.shadow().querySelector(".p").classList.contains("side"));
+  assert.equal(page.shadow().querySelector('[aria-label="Minimise"]'), null);
+  const gear = page.shadow().querySelector('.h [aria-label="Settings"]');
+  assert.equal(gear.getAttribute("aria-pressed"), "false", "Settings opens from the header");
+  gear.click();
+  await until(() => page.shadow().querySelector(".settings-pane"), "settings view");
+  assert.equal(page.shadow().querySelector('.h [aria-label="Settings"]').getAttribute("aria-pressed"), "true");
+  [...page.shadow().querySelectorAll(".set-head button")].find((b) => b.textContent === "Back").click();
+  await until(() => page.shadow().querySelector(".composer"), "back to the chat");
+  page.shadow().querySelector('[aria-label="Close"]').click();
+  assert.equal(page.shadow()?.querySelector(".p") ?? null, null);
+  page.message({ type: "openSidebar" });
+  const side = await until(() => page.shadow()?.querySelector(".p.side"), "reopened");
+  side.dispatchEvent(new page.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(page.shadow()?.querySelector(".p") ?? null, null, "Esc hides it");
+  page.win.close();
 });
 
 test("the panel says in words why Submit isn't ready, and follows the theme setting", async () => {
@@ -703,8 +670,9 @@ test("the panel says in words why Submit isn't ready, and follows the theme sett
   await until(() => page.shadow()?.querySelector(".composer"), "panel");
   assert.match(page.shadow().querySelector(".submit-hint").textContent, /1 required field still needs you/);
   assert.equal(page.shadow().querySelector(".wrap").getAttribute("data-theme"), null);
-  page.storage({ theme: { newValue: "dark" } });
-  assert.equal(page.shadow().querySelector(".wrap").getAttribute("data-theme"), "dark");
+  page.saved.theme = "dark";
+  page.message({ type: "prefsChanged" });
+  await until(() => page.shadow().querySelector(".wrap").getAttribute("data-theme") === "dark", "dark theme");
 });
 
 test("the Submit button is enabled only when it would submit, and says why not", async () => {
@@ -734,8 +702,8 @@ test("Submit sits at the bottom of the panel, disabled until every answer is in"
   const submit = buttons().find((b) => b.textContent === "Submit");
   assert.equal(submit.disabled, true);
   assert.match(submit.title, /1 required field still needs you/);
-  // At the bottom, below the message box. The switches live in the toolbar popup, not here.
-  assert.equal(page.shadow().querySelector(".pref-row"), null);
+  // In the action area under the progress, not under the message box.
+  assert.ok(submit.closest(".act"));
 
   // Answering the last question enables it.
   page.win.document.getElementById("name").value = "blue";
@@ -743,21 +711,44 @@ test("Submit sits at the bottom of the panel, disabled until every answer is in"
   await until(() => !buttons().find((b) => b.textContent === "Submit").disabled, "Submit enabled");
 });
 
-test("the panel has no preference switches; they live in the toolbar popup", async () => {
+test("the run's switches are chips at the bottom of Chat, the same three as in Settings, saved by the extension", async () => {
   const page = panelPage(() => ({}), { form: AUTO_FORM });
-  page.saved.aiDrafts = true;
+  page.saved.fillOptional = false;
   page.start();
   await until(() => page.shadow()?.querySelector(".composer"), "panel");
-  assert.equal(page.shadow().querySelector(".pref-row"), null);
-  assert.equal(page.shadow().querySelector(".pref"), null);
+  const sw = (key) => page.shadow().querySelector(`.act [data-opt="${key}"]`);
+  const on = (key) => sw(key)?.getAttribute("aria-pressed") === "true";
+  await until(() => sw("fillOptional") && !on("fillOptional"), "stored switch shown");
+  assert.deepEqual([...page.shadow().querySelectorAll(".act [data-opt]")].map((b) => b.textContent), ["Auto submit", "Auto-draft", "Optional fields"]);
+  assert.equal(on("autoApply"), false);
+  sw("fillOptional").click();
+  assert.equal(on("fillOptional"), true);
+  await until(() => page.saved.fillOptional === true, "saved through the extension");
+  // Changed elsewhere (another tab, the options page): the switch follows.
+  page.saved.autoApply = true;
+  page.message({ type: "prefsChanged" });
+  await until(() => on("autoApply"), "chip follows");
+  page.win.close();
 });
 
-test("the panel is the only surface: it shows the progress count, chat and footer without a side panel", async () => {
+test("the sidebar is the only surface: Chat has the run, Settings has the account and every switch", async () => {
   const page = panelPage(() => ({}), { form: AUTO_FORM });
   page.start();
   await until(() => page.shadow()?.querySelector(".composer"), "panel");
-  assert.match(page.shadow().querySelector(".hero .meta").textContent, /\/\d+ steps|form has loaded/);
-  assert.equal(page.shadow().querySelector(".h button[aria-label='Settings']"), null);
+  assert.match(page.shadow().querySelector(".hero").textContent, /\d+ of \d+ filled|form has loaded/);
+  page.shadow().querySelector('[data-tab="settings"]').click();
+  const pane = await until(() => page.shadow().querySelector(".settings-pane"), "settings tab");
+  assert.equal(page.shadow().querySelector(".composer"), null, "the message box belongs to Chat");
+  assert.deepEqual([...pane.querySelectorAll("[data-pref]")].map((i) => i.dataset.pref), ["autoApply", "aiDrafts", "fillOptional", "autoShowLauncher", "autoCheckJobs"]);
+  await until(() => /ApplyShortly AI · 30 credits/.test(page.shadow().querySelector(".settings-pane").textContent), "account");
+  const drafts = page.shadow().querySelector('[data-pref="aiDrafts"]');
+  drafts.checked = false;
+  drafts.dispatchEvent(new page.win.Event("change"));
+  await until(() => page.saved.aiDrafts === false, "switch saved");
+  page.shadow().querySelector('[data-engine="rules_led"]').click();
+  await until(() => page.saved.extensionEngine === "rules_led", "engine saved");
+  [...page.shadow().querySelectorAll(".settings-pane button")].find((b) => b.textContent === "All settings").click();
+  await until(() => page.sent.some((m) => m.type === "openOptions"), "options page");
   page.win.close();
   // A running agent that has not read any field yet shows an animated bar, not a "0/?" count.
   const loading = panelPage(() => ({}), { form: "<p>Loading…</p>" });
@@ -1729,27 +1720,33 @@ test("stopping a driver with no context controller version never fills remaining
   page.message({ type: "agentUpdate", status: "stopped", appId: 5, guarded_commands: true });
   await until(() => /Stopped: review the form/.test(page.shadow()?.textContent ?? ""), "stopped readback");
   assert.equal(page.win.document.querySelector("input").value, "");
-  assert.match(page.shadow().textContent, /0\/1 steps/);
+  assert.match(page.shadow().textContent, /0 of 1 filled/);
   assert.equal(page.sent.some((m) => ["suggest", "assist", "report"].includes(m.type)), false);
   page.win.close();
 });
 
-for (const presentBeforeAttempt of [false, true]) {
-  test(`talent-team receipt confirms only when new after the attempt; baseline=${presentBeforeAttempt}`, async () => {
+// A receipt worded in the site's own way: the page's signals miss it, so the background's AI read
+// decides, once, after the attempt; the panel sends the page text and confirms only on its answer.
+for (const confirmed of [true, false]) {
+  test(`an unrecognised receipt is confirmed only by the AI submit check; confirmed=${confirmed}`, async () => {
     const receipt = "Thank you — our talent team will review your application and respond within five business days.";
-    const page = panelPage(() => ({}), { form: `<label>Full name<input required></label><button type="button">Submit</button>${presentBeforeAttempt ? `<p>${receipt}</p>` : ""}` });
+    const page = panelPage(() => ({}), { form: '<label>Full name<input required></label><button type="button">Submit</button>' });
+    const realTimeout = page.win.setTimeout.bind(page.win);
+    page.win.setTimeout = (fn, ms, ...args) => realTimeout(fn, ms === 6000 ? 20 : ms, ...args);
+    page.handlers.submitCheck = (msg) => ({ confirmed: confirmed && msg.afterText.includes("talent team"), verdict: confirmed ? "submitted" : "unclear", evidence: confirmed ? receipt : "" });
     page.start();
     await until(() => page.sent.find((m) => m.event?.event === "filled"), "fill");
     page.win.document.querySelector("button").click();
-    await until(() => page.sent.find((m) => m.event?.event === "submission_attempted"), "attempt");
-    if (presentBeforeAttempt) {
-      await tick(30);
-      assert.equal(page.sent.some((m) => m.event?.event === "submitted"), false);
-    } else {
-      page.win.document.body.insertAdjacentHTML("beforeend", `<p>${receipt}</p>`);
-      await until(() => page.sent.find((m) => m.event?.event === "submitted"), "receipt");
-      assert.equal(page.sent.filter((m) => m.event?.event === "submitted").length, 1);
-    }
+    const attempt = await until(() => page.sent.find((m) => m.event?.event === "submission_attempted"), "attempt");
+    assert.match(attempt.beforeText, /Full name/);
+    assert.doesNotMatch(attempt.beforeText, /talent team/);
+    page.win.document.body.insertAdjacentHTML("beforeend", `<p>${receipt}</p>`);
+    await until(() => page.sent.find((m) => m.type === "submitCheck"), "AI submit check");
+    await tick(50);
+    const submitted = page.sent.filter((m) => m.event?.event === "submitted");
+    assert.equal(submitted.length, confirmed ? 1 : 0);
+    if (confirmed) assert.match(submitted[0].event.note, /AI read the employer's confirmation: “Thank you — our talent team/);
+    assert.equal(page.sent.filter((m) => m.type === "submitCheck").length, 1);
     page.win.close();
   });
 }
@@ -1818,7 +1815,7 @@ test("a planner handoff with a missing required answer blocks Submit until the a
     page.message({ ...ready, autoSubmit: true,
       readiness: { total: 1, framed: 0, missing: [{ name: "Full name", framed: false }] } });
     await until(() => page.shadow().textContent.includes("Still empty and required"), "incomplete handoff");
-    assert.match(page.shadow().querySelector(".hero").textContent, /1 required answer needed.*0\/1/s);
+    assert.match(page.shadow().querySelector(".hero").textContent, /1 required answer needed.*0 of 1 filled/s);
     assert.ok(page.shadow().querySelector(".submit-main.primary").disabled);
     assert.doesNotMatch(page.shadow().textContent, /Everything I could fill is done|Submitting in/);
 
@@ -1830,7 +1827,7 @@ test("a planner handoff with a missing required answer blocks Submit until the a
     await until(() => page.shadow().textContent.includes(ready.message) &&
       page.shadow().querySelector(".submit-main.primary")?.disabled === false, "verified answer and enabled Submit");
     assert.doesNotMatch(page.shadow().textContent, /Ada Lovelace|I added your answer to the form/);
-    assert.match(page.shadow().querySelector(".hero").textContent, /Ready for your review.*1\/1/s);
+    assert.match(page.shadow().querySelector(".hero").textContent, /Ready for your review.*1 of 1 filled/s);
   } finally { page.win.close(); }
 });
 
@@ -2006,7 +2003,7 @@ test("manual pause does not show a redundant Paused. line in chat", async () => 
   page.win.close();
 });
 
-test("floating launcher stays hidden when autoShowLauncher is off, and appears on job forms when enabled", async () => {
+test("the Apply button shows on forms instead of the sidebar: hidden when autoShowLauncher is off; a click opens the sidebar, closing returns to it", async () => {
   const appForm = `
     <form>
       <label for="name">Full name</label><input id="name" required>
@@ -2024,19 +2021,29 @@ test("floating launcher stays hidden when autoShowLauncher is off, and appears o
   assert.equal(off.shadow(), undefined);
   off.win.close();
 
-  // Enabled: floating "Start applying" button appears, and clicking it starts the extension.
+  // Enabled: the Apply button on the right edge, not the sidebar; it opens the sidebar.
   const on = panelPage(() => null, {
     form: appForm,
     hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
   });
-  const goBtn = await until(() => on.shadow()?.querySelector(".launcher-go"), "floating launcher");
-  assert.match(goBtn.textContent, /Start applying/);
+  const apply = await until(() => on.shadow()?.querySelector(".launcher .launcher-go"), "Apply button");
+  assert.equal(apply.textContent, "Apply");
+  assert.equal(on.shadow().querySelector(".p"), null, "the sidebar doesn't open by itself");
+  assert.equal(on.win.document.documentElement.style.getPropertyValue("margin-right"), "", "the button doesn't push the page");
+  apply.click();
+  await until(() => on.shadow()?.querySelector(".p.side"), "sidebar from the Apply button");
+  assert.equal(on.shadow().querySelector(".launcher"), null);
+  on.shadow().querySelector('[aria-label="Close"]').click();
+  await until(() => on.shadow()?.querySelector(".launcher-go"), "back to the Apply button");
+  on.shadow().querySelector(".launcher-go").click();
+  const goBtn = await until(() => on.shadow()?.querySelector(".act-go"), "fill button");
+  assert.equal(goBtn.textContent, "Fill this form");
   goBtn.click();
   await until(() => on.sent.some((m) => m.type === "start" && m.allowUntracked === true), "start message");
   assert.equal(on.win.document.querySelector("jobhunt-autofill-panel"), null);
   on.win.close();
 
-  // Dismissing the floating button removes the host from the page; toggling the setting off also hides it.
+  // The button's × removes the host from the page.
   const dismiss = panelPage(() => null, {
     form: appForm,
     hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
@@ -2046,6 +2053,34 @@ test("floating launcher stays hidden when autoShowLauncher is off, and appears o
   await tick(10);
   assert.equal(dismiss.win.document.querySelector("jobhunt-autofill-panel"), null);
   dismiss.win.close();
+});
+
+test("the Apply button shows the match score and is dragged up and down the edge, keeping its place", async () => {
+  const page = panelPage(() => null, {
+    url: "https://acme.example/careers/1/apply",
+    form: `
+      <form>
+        <label for="name">Full name</label><input id="name" required>
+        <label for="email">Email</label><input id="email" type="email" required>
+        <label for="resume">Resume</label><input id="resume" type="file">
+        <button type="submit">Submit application</button>
+      </form>`,
+    hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
+  });
+  page.saved.edgePos = { top: 200 };
+  const box = await until(() => page.shadow()?.querySelector(".launcher"), "Apply button");
+  await until(() => page.shadow().querySelector(".launcher").style.top === "200px", "the saved place");
+  const go = page.shadow().querySelector(".launcher-go");
+  const ev = (type, y) => new page.win.MouseEvent(type, { bubbles: true, composed: true, button: 0, clientY: y });
+  go.dispatchEvent(ev("pointerdown", 300));
+  page.shadow().querySelector(".launcher").dispatchEvent(ev("pointermove", 260));
+  page.shadow().querySelector(".launcher").dispatchEvent(ev("pointerup", 260));
+  assert.notEqual(page.saved.edgePos?.top, 200, "the new place is kept");
+  assert.ok(Number.isFinite(page.saved.edgePos?.top));
+  go.click(); // the click that ends a drag
+  assert.equal(page.shadow().querySelector(".p"), null, "a drag doesn't open the sidebar");
+  assert.ok(box);
+  page.win.close();
 });
 
 test("floating launcher counts the right boxes: forms without <form>, form= links, shadow roots, contact forms", async () => {
@@ -2092,21 +2127,26 @@ test("floating launcher counts the right boxes: forms without <form>, form= link
   await until(() => shadowed.shadow()?.querySelector(".launcher-go"), "launcher for shadow-root boxes");
   shadowed.win.close();
 
-  // A contact-us form is not an application.
+  // A contact-us form may be an application by the rules: the button shows, then the AI check
+  // (labels only, never what is typed) says it is not one and the button goes.
   const contact = panelPage(() => null, {
-    url: "https://acme.example/contact",
+    url: "https://acme.example/contact?ref=nav",
     hello,
+    formCheck: () => "not_application",
     form: `
       <form>
-        <label for="f">First name</label><input id="f">
+        <label for="f">First name</label><input id="f" value="Ada">
         <label for="l">Last name</label><input id="l">
         <label for="e">Email</label><input id="e" type="email">
         <label for="m">Message</label><textarea id="m"></textarea>
         <button type="submit">Submit</button>
       </form>`,
   });
-  await tick(1000);
-  assert.equal(contact.shadow(), undefined);
+  await until(() => contact.sent.some((m) => m.type === "formCheck"), "AI check asked");
+  const asked = contact.sent.find((m) => m.type === "formCheck");
+  assert.deepEqual(asked.page.fields.map((f) => f.label), ["First name", "Last name", "Email", "Message"]);
+  assert.equal(JSON.stringify(asked).includes("Ada"), false, "never a typed value");
+  await until(() => !contact.shadow()?.querySelector(".launcher-go"), "button hidden after the AI check");
   contact.win.close();
 });
 
@@ -2154,9 +2194,9 @@ test("floating launcher shows for a resume upload alone, and its menu hides it o
     </form>`;
 
   const site = panelPage(() => null, { url: "https://www.acme.example/careers/1/apply", hello, form: resumeStep });
-  const more = await until(() => site.shadow()?.querySelector(".launcher-more"), "launcher for a resume step");
-  more.click();
-  const hideSite = await until(() => site.shadow()?.querySelector(".launcher-hide-site"), "menu");
+  (await until(() => site.shadow()?.querySelector(".launcher-go"), "Apply button for a resume step")).click();
+  (await until(() => site.shadow()?.querySelector('[data-tab="settings"]'), "sidebar")).click();
+  const hideSite = await until(() => site.shadow()?.querySelector(".hide-site"), "settings");
   assert.match(hideSite.textContent, /Never show on acme\.example/);
   hideSite.click();
   await until(() => site.sent.some((m) => m.type === "launcherHideSite"), "hide-site message");
@@ -2169,10 +2209,12 @@ test("floating launcher shows for a resume upload alone, and its menu hides it o
   site.win.close();
 
   const off = panelPage(() => null, { url: "https://acme.example/careers/1/apply", hello, form: resumeStep });
-  (await until(() => off.shadow()?.querySelector(".launcher-more"), "launcher")).click();
-  (await until(() => off.shadow()?.querySelector(".launcher-turn-off"), "menu")).click();
-  await until(() => off.sent.some((m) => m.type === "launcherTurnOff"), "turn-off message");
-  assert.equal(off.win.document.querySelector("jobhunt-autofill-panel"), null);
+  (await until(() => off.shadow()?.querySelector(".launcher-go"), "Apply button")).click();
+  (await until(() => off.shadow()?.querySelector('[data-tab="settings"]'), "sidebar")).click();
+  const sw = await until(() => off.shadow()?.querySelector('[data-pref="autoShowLauncher"]'), "settings");
+  sw.checked = false;
+  sw.dispatchEvent(new off.win.Event("change"));
+  await until(() => off.saved.autoShowLauncher === false, "turned off everywhere");
   off.win.close();
 });
 
@@ -2427,5 +2469,98 @@ test("an already_applied submitted update shows Saved in ApplyShortly and hides 
   assert.doesNotMatch(text, /Stopped: review the form/, "does not show stopped review headline");
   assert.equal(page.shadow().querySelector(".composer"), null, "hides composer");
   assert.equal([...page.shadow().querySelectorAll("button")].some((b) => /Resume|Submit|Already submitted/.test(b.textContent ?? "")), false, "hides Resume/Submit/Already submitted");
+  page.win.close();
+});
+
+test("Settings never prints \"null\", and a failed account check offers Try again instead of spinning", async () => {
+  const page = panelPage(() => ({}), { form: AUTO_FORM });
+  page.handlers.panelStatus = () => { throw new Error("offline"); };
+  page.start();
+  await until(() => page.shadow()?.querySelector(".composer"), "sidebar");
+  page.shadow().querySelector('.h [data-tab="settings"]').click();
+  const pane = await until(() => page.shadow().querySelector(".settings-pane .msg.bad"), "failed account check");
+  assert.match(pane.textContent, /Couldn't load your account/);
+  assert.doesNotMatch(page.shadow().querySelector(".settings-pane").textContent, /null|Checking your account/);
+  page.handlers.panelStatus = () => ({ configured: true, connected: true, name: "Ada", credits: 30, provider: "ApplyShortly AI", dataNotice: true, hasProfile: true });
+  [...pane.querySelectorAll("button")].find((b) => b.textContent === "Try again").click();
+  await until(() => /ApplyShortly AI · 30 credits/.test(page.shadow().querySelector(".settings-pane").textContent), "account after retry");
+  assert.doesNotMatch(page.shadow().querySelector(".settings-pane").textContent, /null/, "no shortcut: nothing printed");
+  page.win.close();
+});
+
+test("the open sidebar pushes the page over by its width, and gives it back when closed", async () => {
+  const page = panelPage(() => ({}), { form: AUTO_FORM });
+  const html = page.win.document.documentElement;
+  html.style.setProperty("margin-right", "3px");
+  page.start();
+  await until(() => page.shadow()?.querySelector(".composer"), "sidebar");
+  assert.equal(html.style.getPropertyValue("margin-right"), "400px");
+  assert.equal(html.style.getPropertyPriority("margin-right"), "important");
+  page.shadow().querySelector('[aria-label="Close"]').click();
+  assert.equal(html.style.getPropertyValue("margin-right"), "3px", "the page's own margin is restored");
+  assert.equal(html.hasAttribute("data-applyshortly-push-from"), false);
+  page.win.close();
+});
+
+test("the sidebar slides in and out with the page, and reopening mid-slide keeps it", async () => {
+  const page = panelPage(() => ({}), { form: AUTO_FORM });
+  page.win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} }); // motion allowed
+  const html = page.win.document.documentElement;
+  page.start();
+  await until(() => page.shadow()?.querySelector(".p.side"), "sidebar");
+  assert.match(html.style.getPropertyValue("transition"), /margin-right/, "the page makes room in step");
+  await until(() => !html.style.getPropertyValue("transition"), "page transition removed after the slide");
+  assert.equal(html.hasAttribute("data-applyshortly-transition-from"), false);
+
+  page.shadow().querySelector('[aria-label="Close"]').click();
+  assert.ok(page.shadow().querySelector(".p.side.leaving"), "slides out before it is removed");
+  assert.equal(html.style.getPropertyValue("margin-right"), "", "the page gets its width back at once");
+  page.message({ type: "toggleSidebar" }); // the toolbar icon again, mid-slide
+  await until(() => page.shadow()?.querySelector(".p.side:not(.leaving)"), "reopened sidebar");
+  await tick(250);
+  assert.ok(page.shadow()?.querySelector(".p.side:not(.leaving)"), "the slide-out's removal was cancelled");
+  assert.equal(html.style.getPropertyValue("margin-right"), "400px");
+
+  page.shadow().querySelector('[aria-label="Close"]').click();
+  await until(() => !page.shadow()?.querySelector(".p"), "removed after the slide");
+  page.win.close();
+});
+
+test("a long choice list says how many there are, and typing in the message box narrows it", async () => {
+  const page = panelPage(() => null, {
+    context: () => ({ agentAvailable: true, agentEngine: "ai_led", profile: {}, app: { id: 5 } }),
+  });
+  page.start();
+  await until(() => page.sent.some((m) => m.type === "agentStart"), "agent start");
+  const choices = ["United Kingdom", "Germany", "France", "Netherlands", "Spain", "Portugal", "Ireland", "Other"];
+  page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: ["a"], question: { kind: "question", text: "Which country?", ref: "c", choices } });
+  await until(() => page.shadow().querySelector(".quick.options-list"), "option list");
+  assert.match(page.shadow().querySelector(".quick-hint").textContent, /8 options/);
+  const input = page.shadow().querySelector(".composer-input");
+  input.value = "an";
+  input.dispatchEvent(new page.win.Event("input"));
+  const visible = () => [...page.shadow().querySelectorAll(".quick.options-list button")].filter((b) => !b.hidden).map((b) => b.textContent);
+  assert.deepEqual(visible(), ["Germany", "France", "Netherlands", "Ireland"]);
+  input.value = "zz";
+  input.dispatchEvent(new page.win.Event("input"));
+  assert.equal(visible().length, 8, "no match shows them all again");
+  page.win.close();
+});
+
+test("the Apply button comes back when the site replaces its whole <html> (React hydration recovery)", async () => {
+  const hello = () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true });
+  const page = panelPage(() => null, {
+    url: "https://acme.example/careers/1/apply",
+    hello,
+    form: `<form><label for="n">Full name</label><input id="n"><label for="e">Email</label><input id="e" type="email">
+      <label for="r">Resume</label><input id="r" type="file"><button type="submit">Submit application</button></form>`,
+  });
+  await until(() => page.shadow()?.querySelector(".launcher-go"), "launcher shown");
+  const doc = page.win.document;
+  const fresh = doc.createElement("html");
+  fresh.append(doc.createElement("head"), doc.body.cloneNode(true));
+  doc.replaceChild(fresh, doc.documentElement);
+  assert.equal(doc.querySelector("jobhunt-autofill-panel"), null, "the site dropped the host");
+  await until(() => doc.querySelector("jobhunt-autofill-panel") && page.shadow()?.querySelector(".launcher-go"), "launcher re-attached");
   page.win.close();
 });
