@@ -8,7 +8,7 @@ import { ruleAgent } from "./rule-based/rule-agent.js";
 import { TOOL_CATALOG } from "./agent-based/tools.js";
 import { modelBody } from "./shared/model-turn.js";
 import { PAGE_TEXT_CHARS, customSubmitCheck, pageChanged, verifySubmitCheck } from "./shared/submit-check.js";
-import { customFormCheck, formCheckInput, formCheckVerdict } from "./shared/form-check.js";
+import { customFormCheck, formCheckCacheKey, formCheckInput, formCheckVerdict } from "./shared/form-check.js";
 import { Agent } from "./page-control/loop.js";
 import { TabDriver } from "./page-control/cdp.js";
 import { BridgeError, JobHuntBridge, autoApplyCodeFromUrl, autoApplyUrl, autofillIdFromUrl } from "./shared/bridge.js";
@@ -36,13 +36,17 @@ try {
       const launcherChanged = "autoShowLauncher" in changes || "launcherHiddenSites" in changes || "autoCheckJobs" in changes;
       const autoApplyChanged = "autoApply" in changes;
       const autoApplyVal = autoApplyChanged ? changes.autoApply.newValue === true : undefined;
-      void settings().then((s) => {
+      void Promise.all([settings(), dataNoticeAgreed(), autopilotWindow()]).then(([s, noticeAgreed, autopilot]) => {
         chrome.tabs?.query?.({ url: ["http://*/*", "https://*/*"] }, (tabs) => {
           for (const tab of tabs ?? []) {
             if (tab.id == null) continue;
+            const tabUrl = tab.url ?? "";
             const patch: Record<string, boolean> = {};
-            if (launcherChanged) patch.autoShowLauncher = launcherOn(s, tab.url ?? "");
-            if (launcherChanged) patch.jobCheck = jobCheckOn(s, tab.url ?? "");
+            if (launcherChanged) {
+              const allowedHost = isAllowedPageHost(s, tabUrl);
+              patch.autoShowLauncher = allowedHost && launcherOn(s, tabUrl);
+              patch.jobCheck = allowedHost && noticeAgreed && autopilot?.tabId !== tab.id && jobCheckOn(s, tabUrl);
+            }
             if (autoApplyChanged) patch.autoApply = autoApplyVal as boolean;
             void chrome.tabs.sendMessage(tab.id, { type: "settingsChanged", ...patch }).catch(() => {});
           }
@@ -272,15 +276,21 @@ const APPLYSHORTLY_HOST = /(^|\.)applyshortly\.com$/i;
 // intentionally excluded because Google Forms lives there).
 const NON_APPLICATION_HOST = /^(?:mail|calendar|drive|meet|chat|contacts|keep|photos)\.google\.com$|^outlook\.(?:live|office|office365)\.com$|^mail\.(?:yahoo|protonmail|zoho)\.com$|^mail\.proton\.me$|^app\.fastmail\.com$|^web\.(?:whatsapp\.com|telegram\.org)$|^app\.slack\.com$|^discord\.com$|^teams\.microsoft\.com$/i;
 
+function isAllowedPageHost(s: ExtensionSettings, url: string): boolean {
+  if (!url || !s.token) return false;
+  try {
+    const { origin, hostname } = new URL(url);
+    return origin !== s.baseUrl && !APPLYSHORTLY_HOST.test(hostname) && !NON_APPLICATION_HOST.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
 async function hello(tabId, url, reloaded = false) {
-  const { origin, hostname } = new URL(url);
+  const { origin } = new URL(url);
   const idle = async () => {
     const s = await settings();
-    const allowAutoDetect =
-      Boolean(s.token) &&
-      origin !== s.baseUrl &&
-      !APPLYSHORTLY_HOST.test(hostname) &&
-      !NON_APPLICATION_HOST.test(hostname);
+    const allowAutoDetect = isAllowedPageHost(s, url);
     return { appId: null, mode: "idle", allowAutoDetect, autoShowLauncher: allowAutoDetect && launcherOn(s, url) };
   };
   const agent = agents.get(tabId);
@@ -1099,14 +1109,7 @@ const handlers = {
     // The job card: allowed where the launcher may detect forms, unless the user turned it off.
     // Never in an unattended Autopilot window: nobody is there to read it.
     const s = await settings();
-    let origin = "";
-    let hostname = "";
-    try {
-      ({ origin, hostname } = new URL(tabUrl));
-    } catch {
-      return { ...greeting, jobCheck: false };
-    }
-    const allowed = !greeting?.unattended && Boolean(s.token) && await dataNoticeAgreed() && origin !== s.baseUrl && !APPLYSHORTLY_HOST.test(hostname) && !NON_APPLICATION_HOST.test(hostname);
+    const allowed = !greeting?.unattended && isAllowedPageHost(s, tabUrl) && await dataNoticeAgreed();
     return { ...greeting, jobCheck: allowed && jobCheckOn(s, tabUrl) };
   },
   ...jobCardHandlers({ bridge, getTab, openWebsite, chrome }),
@@ -1203,7 +1206,7 @@ const handlers = {
     const input = formCheckInput(msg.page, String(sender.url ?? ""));
     // Nothing from a page goes to ApplyShortly or an AI provider before the data notice is agreed.
     if (!input.url || !input.fields.length || !(await dataNoticeAgreed())) return "unclear";
-    const key = `formCheck:${input.url}`;
+    const key = formCheckCacheKey(input);
     const cached = (await chrome.storage.session.get(key))[key];
     if (cached?.verdict) return formCheckVerdict(cached.verdict);
     const custom = await getCustomAI();

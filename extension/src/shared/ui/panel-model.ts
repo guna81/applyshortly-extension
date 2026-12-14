@@ -262,7 +262,7 @@
    * "possible" for any other form that may be an application, null for none. A possible form has
    * at least two real fields, one a box to type or choose in, and a sign it is for a person: a
    * name, email or phone box, a job question, an upload, or a job word in the address, title,
-   * heading or button. Sign-in, account, payment and search or filter forms never count.
+   * heading or button. Sign-in, account, payment, sign-up and search or filter forms never count.
    */
   function applicationFormSignal(page: any = {}): "definite" | "possible" | null {
     const { fields = [], frames = [], pathname = "", title = "", passwordShown = false, submitText = "", pageHeading = "" } = page ?? {};
@@ -274,15 +274,18 @@
     if (fields.some((f: any) => PAYMENT_FIELD.test(String(f?.label ?? "")))) return null;
     const submit = String(submitText ?? "");
     if (FILTER_SUBMIT.test(submit)) return null;
+    if (SIGNUP_SUBMIT.test(submit) && !APPLY_WORD.test(submit)) return null;
     const real = realFields(fields);
     if (real.some((f: any) => isUploadField(f) && RESUME_FIELD.test(String(f?.label ?? "")))) return "definite";
     if (real.length < 2 || !real.some(isEntry)) return null;
-    if (looksLikeApplicationForm(page)) return "possible";
     const labels = real.map((f: any) => String(f?.label ?? ""));
+    // A name, email or phone word counts only on a box to type or choose in: a toggle such as
+    // "Show Phone Data Transfer to customers" is not a contact question.
     const sign =
-      labels.some((l) => JOB_FIELD.test(l) || CONTACT_FIELD.test(l)) ||
+      labels.some((l) => JOB_FIELD.test(l)) ||
+      real.some((f: any) => isEntry(f) && CONTACT_FIELD.test(String(f?.label ?? ""))) ||
       real.some(isUploadField) ||
-      APPLY_WORD.test(submit) ||
+      APPLY_CONTEXT.test(`${contextText} ${submit}`) ||
       JOB_CONTEXT.test(`${contextText} ${submit}`);
     return sign ? "possible" : null;
   }

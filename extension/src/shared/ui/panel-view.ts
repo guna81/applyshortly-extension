@@ -43,6 +43,7 @@
       attentionKey: null, // what last opened it, so the user closing it keeps it closed until something new needs them
       launcher: false, // an application form was found: the Apply button shows while the sidebar is closed
       launcherHidden: false, // its × during a run: hidden until the sidebar opens again
+      jobApplyHidden: false, // its × on a job page's Apply button: hidden until the page moves to another job
       edgePos: null, // {top} where the user dragged the Apply button (kept in the extension's storage)
       confirmSubmit: false,
       autoApply: false, // the run's switches (chips under the main button); kept in storage so the popup and every tab agree
@@ -775,13 +776,26 @@
       view.jobOpen = false;
       if (view.launcher) return render(); // back to the Apply button
       ctl.dismissLauncher?.();
+      if (launcherWanted()) return render(); // back to the job page's Apply button
       removeHost();
     }
 
-    /** The Apply button shows while the sidebar is closed, on a page with an application form (or a run going on in it). */
-    const launcherWanted = () => active() ? !view.launcherHidden : view.launcher;
+    /**
+     * On a job page with no application form, the Apply button floats on the same edge once the
+     * match score is final ("Apply · 82% match"). A click starts a run, which opens the job's
+     * application form (behind its Apply button or in a pop-up) and fills it.
+     */
+    function jobApplyScore() {
+      if (active() || view.launcher || view.jobApplyHidden || !jobShown()) return null;
+      if (ctl.job.status !== "ready" || ctl.job.busy?.kind === "score") return null; // the AI score replaces the estimate first
+      const m = J.cardModel(ctl.job.data);
+      return m.status === "filtered" ? null : m.score;
+    }
 
-    /** Opens the sidebar from the Apply button. */
+    /** The Apply button shows while the sidebar is closed: on a page with an application form (or a run going on in it), and on a job page once its score is final. */
+    const launcherWanted = () => active() ? !view.launcherHidden : view.launcher || jobApplyScore() != null;
+
+    /** Reopens the sidebar from the floating button during a run. */
     function openFromLauncher() {
       Object.assign(view, { jobOpen: true, minimized: false, launcherHidden: false });
       render();
@@ -791,29 +805,41 @@
 
     /**
      * The Apply button, with the match score when there is one. Docked to the right edge and
-     * dragged up or down (the place is kept); a click opens the sidebar; × hides it on this page.
+     * dragged up or down (the place is kept); a click starts filling (or reopens the sidebar
+     * during a run); × hides it on this page.
      */
     function launcherButton() {
-      const m = jobShown() && ctl.job?.data ? J.cardModel(ctl.job.data) : null;
-      const score = m && m.status !== "filtered" ? m.score : null;
       const run = active();
+      const jobPage = !run && !view.launcher; // a job page with no form: the run opens its application form first
+      const m = jobShown() && ctl.job?.data ? J.cardModel(ctl.job.data) : null;
+      const score = jobPage ? jobApplyScore()
+        : ctl.job?.busy?.kind !== "score" && m && m.status !== "filtered" ? m.score : null;
       const label = !run ? "Apply" : agentBusy() || view.busy ? "Applying…" : "Review";
       const top = Number.isFinite(view.edgePos?.top) ? Math.min(Math.max(view.edgePos.top, 8), Math.max(8, innerHeight - 56)) : null;
       const entering = !root.querySelector(".launcher");
       const box = el("div", { class: `launcher${entering ? " enter" : ""}`, role: "group", "aria-label": "ApplyShortly",
         style: top != null ? `top:${top}px;bottom:auto` : null });
       let dragged = false;
-      const go = el("button", { type: "button", class: "launcher-go",
-        "aria-label": `${label}${score != null ? `, ${score}% match` : ""}. Open the ApplyShortly sidebar`,
-        onclick: () => { if (dragged) { dragged = false; return; } openFromLauncher(); } },
-      icon(LOGO), label,
-      score != null ? [el("span", { class: "launcher-sep", "aria-hidden": "true" }),
-        el("span", { class: "launcher-pct", "aria-hidden": "true" }, `${score}% `, el("small", {}, "match"))] : null);
-      const hide = el("button", { type: "button", class: "launcher-close", "aria-label": "Hide the Apply button on this page", title: "Hide on this page",
+      const pct = score != null ? el("span", { class: "launcher-pct", "aria-hidden": "true" }, `${score}% `, el("small", {}, "match")) : null;
+      const go = el("button", { type: "button", class: `launcher-go${jobPage ? " job" : ""}`,
+        "aria-label": `${label}${score != null ? `, ${score}% match` : ""}. ${run ? "Open the ApplyShortly sidebar"
+          : jobPage ? "Open this job's application form and fill it with ApplyShortly" : "Start filling this form with ApplyShortly"}`,
+        onclick: () => {
+          if (dragged) { dragged = false; return; }
+          if (active()) return openFromLauncher();
+          view.jobOpen = false;
+          void ctl.launch?.();
+        } },
+      icon(LOGO), label, pct ? [el("span", { class: "launcher-sep", "aria-hidden": "true" }), pct] : null);
+      const hide = el("button", { type: "button", class: "launcher-close",
+        "aria-label": "Hide the Apply button on this page", title: "Hide on this page",
         onclick: () => {
           if (active()) { view.launcherHidden = true; return render(); }
-          view.launcher = false;
-          ctl.dismissLauncher?.();
+          view.jobApplyHidden = true;
+          if (!jobPage) {
+            view.launcher = false;
+            ctl.dismissLauncher?.();
+          }
           removeHost();
         } }, "×");
       box.append(go, hide);
@@ -1506,7 +1532,7 @@
         el("section", { class: "set-sec" },
           el("h3", {}, "On pages"),
           row("autoShowLauncher", "Apply button on forms", "Shows an Apply button on pages with a job application form"),
-          row("autoCheckJobs", "Match score on job pages", "Checks job postings you open against your profile"),
+          row("autoCheckJobs", "Match score on job pages", "Checks job postings you open against your profile and shows an Apply button with the score"),
           btn(`Never show on ${location.hostname.replace(/^www\./, "")}`, () => { view.jobOpen = false; ctl.hideLauncher?.("site"); removeHost(); }, "ghost hide-site")),
         el("div", { class: "acts" },
           btn("Open ApplyShortly", () => void ctl.send({ type: "openApplications" }).catch(() => {}), "primary"),
@@ -1623,8 +1649,8 @@
       }
       view.attentionKey = needs;
 
-      // The sidebar; or, closed on a page with an application form, the Apply button; or nothing.
-      // A job page without a form shows its score on the toolbar icon only.
+      // The sidebar; or, closed on a page with an application form, the Apply button; on a job page
+      // without a form, its match score (also on the toolbar icon); or nothing.
       if (active() ? view.minimized : !view.jobOpen) {
         if (!launcherWanted()) { removeHost(); return; }
         pushPage(false);
@@ -1679,7 +1705,7 @@
         view.error = P.friendlyError(err.message, err.status, ctl.state?.ctx?.baseUrl, err.code, err.runId);
         render();
       },
-      /** A form was found: the Apply button shows on the right edge (the setting "Apply button on forms"); a click opens the sidebar. */
+      /** A form was found: the Apply button shows on the right edge (the setting "Apply button on forms"); a click starts filling. */
       async showLauncher() {
         const token = ++launcherToken;
         try { await loadPrefs(); } catch { /* keep system theme */ }
@@ -1724,7 +1750,7 @@
       },
       /** The job card changed (a check, a score, a tailoring action), or the page moved to another job. */
       jobChanged({ fresh = false }: { fresh?: boolean } = {}) {
-        if (fresh) Object.assign(view, { jobDismissed: false, jobOpen: sidebarOpen(), tab: null, matchOpen: false });
+        if (fresh) Object.assign(view, { jobDismissed: false, jobApplyHidden: false, jobOpen: sidebarOpen(), tab: null, matchOpen: false });
         const other = view.launcher || view.busy || view.error || ctl.state?.ctx || ctl.agent || ctl.submittedReported;
         if (!jobShown() && !other) { view.jobOpen = false; removeHost(); return; }
         if (other && !host?.isConnected) return; // a panel the user closed stays closed

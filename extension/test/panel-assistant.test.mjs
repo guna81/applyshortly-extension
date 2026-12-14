@@ -2021,7 +2021,7 @@ test("the Apply button shows on forms instead of the sidebar: hidden when autoSh
   assert.equal(off.shadow(), undefined);
   off.win.close();
 
-  // Enabled: the Apply button on the right edge, not the sidebar; it opens the sidebar.
+  // Enabled: the Apply button on the right edge, not the sidebar; clicking it starts filling directly.
   const on = panelPage(() => null, {
     form: appForm,
     hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
@@ -2030,15 +2030,14 @@ test("the Apply button shows on forms instead of the sidebar: hidden when autoSh
   assert.equal(apply.textContent, "Apply");
   assert.equal(on.shadow().querySelector(".p"), null, "the sidebar doesn't open by itself");
   assert.equal(on.win.document.documentElement.style.getPropertyValue("margin-right"), "", "the button doesn't push the page");
-  apply.click();
-  await until(() => on.shadow()?.querySelector(".p.side"), "sidebar from the Apply button");
+  // Opening the sidebar via the toolbar icon, then closing it returns to the Apply button.
+  on.message({ type: "toggleSidebar" });
+  await until(() => on.shadow()?.querySelector(".p.side"), "sidebar from the toolbar icon");
   assert.equal(on.shadow().querySelector(".launcher"), null);
   on.shadow().querySelector('[aria-label="Close"]').click();
   await until(() => on.shadow()?.querySelector(".launcher-go"), "back to the Apply button");
+  // Clicking the Apply button starts filling directly without opening the prefill screen first.
   on.shadow().querySelector(".launcher-go").click();
-  const goBtn = await until(() => on.shadow()?.querySelector(".act-go"), "fill button");
-  assert.equal(goBtn.textContent, "Fill this form");
-  goBtn.click();
   await until(() => on.sent.some((m) => m.type === "start" && m.allowUntracked === true), "start message");
   assert.equal(on.win.document.querySelector("jobhunt-autofill-panel"), null);
   on.win.close();
@@ -2079,6 +2078,7 @@ test("the Apply button shows the match score and is dragged up and down the edge
   assert.ok(Number.isFinite(page.saved.edgePos?.top));
   go.click(); // the click that ends a drag
   assert.equal(page.shadow().querySelector(".p"), null, "a drag doesn't open the sidebar");
+  assert.equal(page.sent.some((m) => m.type === "start"), false, "a drag doesn't start filling");
   assert.ok(box);
   page.win.close();
 });
@@ -2147,7 +2147,59 @@ test("floating launcher counts the right boxes: forms without <form>, form= link
   assert.deepEqual(asked.page.fields.map((f) => f.label), ["First name", "Last name", "Email", "Message"]);
   assert.equal(JSON.stringify(asked).includes("Ada"), false, "never a typed value");
   await until(() => !contact.shadow()?.querySelector(".launcher-go"), "button hidden after the AI check");
+  // An Apply modal opened on the same URL with a real application form still shows the button.
+  const modal = contact.win.document.createElement("div");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.innerHTML = `<form><label for="cv">Resume / CV</label><input id="cv" type="file"><label for="fn">Full name</label><input id="fn"><button type="submit">Apply now</button></form>`;
+  contact.win.document.body.append(modal);
+  contact.win.document.body.click(); // wakes click-triggered detection, as clicking an Apply button does
+  await until(() => contact.shadow()?.querySelector(".launcher-go"), "button shown for Apply modal on same URL");
   contact.win.close();
+});
+
+test("floating launcher ignores a password input on an aria-hidden background screen", async () => {
+  const page = panelPage(() => null, {
+    url: "https://acme.example/careers/apply",
+    hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
+    form: `
+      <div aria-hidden="true"><label for="pw">Password</label><input id="pw" type="password"></div>
+      <form>
+        <label for="cv">Resume / CV</label><input id="cv" type="file">
+        <label for="fn">Full name</label><input id="fn">
+        <button type="submit">Apply</button>
+      </form>`,
+  });
+  await until(() => page.shadow()?.querySelector(".launcher-go"), "hidden login screen does not block the Apply button");
+  page.win.close();
+});
+
+test("floating launcher ignores boxes on screens the app keeps loaded but hidden", async () => {
+  // A seller dashboard keeps the Brand kit screen it left loaded, under aria-hidden="true".
+  // Its LinkedIn and Instagram boxes must not make the Services list look like a job form.
+  const page = panelPage(() => null, {
+    url: "https://shop.example/seller/services",
+    hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
+    form: `
+      <div id="brand" aria-hidden="true">
+        <label for="t">Tagline</label><input id="t">
+        <label for="i">Instagram</label><input id="i">
+        <label for="li">LinkedIn</label><input id="li">
+      </div>
+      <div id="services">
+        <input placeholder="Search name or category">
+        <label><input type="checkbox" checked> Show Deep Home Cleaning to customers</label>
+        <label><input type="checkbox"> Show Corporate Lunch Catering to customers</label>
+      </div>`,
+  });
+  await tick(1500);
+  assert.equal(page.shadow()?.querySelector(".launcher-go") ?? null, null, "no Apply button for a hidden screen's boxes");
+  assert.equal(page.sent.some((m) => m.type === "formCheck"), false, "no AI check either");
+  // The same boxes count once their screen is the one showing.
+  page.win.document.getElementById("brand").removeAttribute("aria-hidden");
+  page.win.document.body.append(page.win.document.createElement("span")); // wakes the page watcher
+  await until(() => page.shadow()?.querySelector(".launcher-go"), "Apply button once the screen shows");
+  page.win.close();
 });
 
 test("floating launcher shows on a detected application form without fetching profile or filling fields", async () => {
@@ -2194,7 +2246,8 @@ test("floating launcher shows for a resume upload alone, and its menu hides it o
     </form>`;
 
   const site = panelPage(() => null, { url: "https://www.acme.example/careers/1/apply", hello, form: resumeStep });
-  (await until(() => site.shadow()?.querySelector(".launcher-go"), "Apply button for a resume step")).click();
+  await until(() => site.shadow()?.querySelector(".launcher-go"), "Apply button for a resume step");
+  site.message({ type: "toggleSidebar" });
   (await until(() => site.shadow()?.querySelector('[data-tab="settings"]'), "sidebar")).click();
   const hideSite = await until(() => site.shadow()?.querySelector(".hide-site"), "settings");
   assert.match(hideSite.textContent, /Never show on acme\.example/);
@@ -2209,7 +2262,8 @@ test("floating launcher shows for a resume upload alone, and its menu hides it o
   site.win.close();
 
   const off = panelPage(() => null, { url: "https://acme.example/careers/1/apply", hello, form: resumeStep });
-  (await until(() => off.shadow()?.querySelector(".launcher-go"), "Apply button")).click();
+  await until(() => off.shadow()?.querySelector(".launcher-go"), "Apply button");
+  off.message({ type: "toggleSidebar" });
   (await until(() => off.shadow()?.querySelector('[data-tab="settings"]'), "sidebar")).click();
   const sw = await until(() => off.shadow()?.querySelector('[data-pref="autoShowLauncher"]'), "settings");
   sw.checked = false;

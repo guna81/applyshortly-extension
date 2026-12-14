@@ -263,9 +263,8 @@ HOW IT WORKS
 
 1. Sign in at https://www.applyshortly.com and set up your profile and saved answers.
 2. Open a job application: an Apply button with your match score appears on detected
-   job forms. Click it (or the toolbar icon, or press Alt+Shift+F) to open the sidebar,
-   and "Fill this form" starts filling. Hide the button on a site, or everywhere, from
-   the sidebar's Settings.
+   job forms. Click it to start filling directly, or use the toolbar icon (or Alt+Shift+F)
+   to open the sidebar. Hide the button on a site, or everywhere, from the sidebar's Settings.
 3. Review the answers and complete anything that needs your input. On supported forms,
    you can answer questions in the panel or request an AI draft.
 

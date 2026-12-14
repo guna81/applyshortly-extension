@@ -1004,8 +1004,18 @@
   let autoShowLauncherOn = false;
   let launcherShown = false;
   let launcherDismissedUrl = "";
-  // Addresses whose form the AI check found is not a job application: no Apply button there.
-  const notApplicationUrls = new Set<string>();
+  // Form signatures (URL + form fields/submit) whose AI check found they are not job applications.
+  // Keyed per form rather than URL alone so an Apply modal opened on the same URL still shows.
+  const notApplicationForms = new Set<string>();
+  function formSignature(href: string, page: any): string {
+    const fields = (page?.fields ?? [])
+      .filter((f: any) => !f?.search)
+      .slice(0, 40)
+      .map((f: any) => `${String(f?.kind ?? "").trim().toLowerCase()}:${String(f?.label ?? "").replace(/\s+/g, " ").trim().toLowerCase()}`)
+      .sort();
+    const submit = String(page?.submitText ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    return `${href}\0${submit}\0${fields.join("|")}`;
+  }
   let detectObserver: MutationObserver | null = null;
   let detectTimer: any = null;
   // Watching the page costs a field scan per burst of changes, so it runs only for a while after a
@@ -1021,13 +1031,25 @@
     if (detectTimer) { clearTimeout(detectTimer); detectTimer = null; }
   }
 
+  /**
+   * Whether a box sits in a part of the page hidden from the user: under aria-hidden="true" or
+   * inert. Apps that keep screens the user left loaded in the background (tab bars, stacked
+   * routes) mark them this way, and their boxes must not count for the page that is showing.
+   */
+  function inHiddenScreen(el: any) {
+    for (let node = el; node; node = node.parentElement ?? node.getRootNode?.()?.host ?? null) {
+      if (node.nodeType === 1 && (node.getAttribute("aria-hidden") === "true" || node.hasAttribute("inert"))) return true;
+    }
+    return false;
+  }
+
   /** The page's form as the Apply button's rules see it, with how sure they are; null when none. */
   function pageFormSignal(): { signal: "definite" | "possible"; page: any } | null {
     try {
-      const all = F.collectFields(document);
+      const all = F.collectFields(document).filter((f: any) => !inHiddenScreen(f.el));
       const submitBtn = F.findSubmitButton(document, all, { includeDisabled: true });
       const submitText = submitBtn ? F.cleanLabel(submitBtn.getAttribute("aria-label") || (submitBtn.tagName === "INPUT" ? submitBtn.value : submitBtn.textContent)) : "";
-      const passwordShown = [...document.querySelectorAll("input[type=password]")].some((el) => !isHidden(el));
+      const passwordShown = [...document.querySelectorAll("input[type=password]")].some((el) => !isHidden(el) && !inHiddenScreen(el));
       // Count only the boxes that belong with the submit button, when it sits in a form that holds
       // most of the page's boxes. A footer newsletter form must not hide a form built from plain divs.
       const form = submitBtn && F.applicationControl(submitBtn) ? submitBtn.closest?.("form") : null;
@@ -1080,7 +1102,9 @@
 
   /** Whether the page shows a form that may be a job application, and the AI check hasn't said otherwise. */
   function pageApplicationCheck() {
-    return !notApplicationUrls.has(location.href) && Boolean(pageFormSignal());
+    const found = pageFormSignal();
+    if (!found) return false;
+    return found.signal === "definite" || !notApplicationForms.has(formSignature(location.href, found.page));
   }
 
   /**
@@ -1089,6 +1113,7 @@
    */
   async function confirmApplicationForm(page: any) {
     const href = location.href;
+    const sig = formSignature(href, page);
     const verdict = await send({
       type: "formCheck",
       page: {
@@ -1099,7 +1124,7 @@
       },
     }).catch(() => "unclear");
     if (verdict !== "not_application" || location.href !== href) return;
-    notApplicationUrls.add(href);
+    notApplicationForms.add(sig);
     if (!launcherShown || state || agent) return;
     launcherShown = false;
     panel.formRejected();
@@ -1108,9 +1133,9 @@
   function maybeShowLauncher() {
     if (!chrome.runtime?.id) { stopAutoDetect(); return; }
     if (!autoShowLauncherOn || !allowAutoDetect || state || agent || launcherShown || launcherDismissedUrl === location.href) return;
-    if (notApplicationUrls.has(location.href)) return;
     const found = pageFormSignal();
     if (!found) return;
+    if (found.signal !== "definite" && notApplicationForms.has(formSignature(location.href, found.page))) return;
     launcherShown = true;
     stopAutoDetect();
     void panel.showLauncher();
@@ -1240,9 +1265,10 @@
         page: { title: page.title, company: page.company, location: page.location, description: page.description },
       });
       if (seq !== jobSeq) return;
-      job = { ...job, status: "ready", data };
+      const scoring = data?.llm === "available";
+      job = { ...job, status: "ready", data, busy: scoring ? { kind: "score" } : null };
       panel.jobChanged();
-      if (data?.llm === "available") await scoreJob(seq);
+      if (scoring) await scoreJob(seq);
     } catch (err: any) {
       if (seq !== jobSeq) return;
       // A page that turned out not to describe a job (422) stays quiet unless the user asked.

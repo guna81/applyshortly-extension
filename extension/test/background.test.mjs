@@ -128,7 +128,7 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
   const website = { id: runtime.id, url: `${packagedOrigin}/dashboard`, tab: { id: 11, url: `${packagedOrigin}/dashboard` } };
   const send = (msg, sender = ui) => new Promise((resolve) => listener(msg, sender, resolve));
   const alarm = () => alarmListener({ name: 'autopilot' });
-  return { local, session, calls, access, send, ui, content, website, alarm, timers, agentInstances, setLocal: chrome.storage.local.set };
+  return { local, session, calls, access, send, ui, content, website, alarm, timers, agentInstances, openTabs, setLocal: chrome.storage.local.set };
 }
 
 test('agent handoff carries Auto apply once to the same tab, never through status replay', async () => {
@@ -1075,6 +1075,36 @@ test('floating button per-site hide syncs across open tabs and is preserved when
   await flush();
   assert.equal(lastSettingsByTab()[21].autoShowLauncher, true);
   assert.equal(lastSettingsByTab()[22].autoShowLauncher, true);
+});
+
+test('settingsChanged broadcast never enables jobCheck on disallowed hosts or before data-notice consent', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const lastByTab = (h) => {
+    const out = {};
+    for (const c of h.calls) {
+      if (c.tabMessage?.message?.type === 'settingsChanged') out[c.tabMessage.tabId] = c.tabMessage.message;
+    }
+    return out;
+  };
+  const h = harness();
+  h.openTabs.push(
+    { id: 30, url: 'https://mail.google.com/mail/u/0/#inbox' },
+    { id: 31, url: 'https://app.applyshortly.com/applications' },
+  );
+
+  h.calls.length = 0;
+  await h.setLocal({ autoCheckJobs: true });
+  await flush();
+  assert.equal(lastByTab(h)[10].jobCheck, true, 'allowed host gets jobCheck: true');
+  assert.equal(lastByTab(h)[30].jobCheck, false, 'mail.google.com stays jobCheck: false');
+  assert.equal(lastByTab(h)[31].jobCheck, false, 'applyshortly.com stays jobCheck: false');
+
+  // Without data-notice consent, even an allowed host stays jobCheck: false.
+  const noNotice = harness({ dataNotice: false });
+  noNotice.calls.length = 0;
+  await noNotice.setLocal({ autoCheckJobs: true });
+  await flush();
+  assert.equal(lastByTab(noNotice)[10].jobCheck, false, 'no jobCheck before data-notice consent');
 });
 
 test('an application\'s own resume and cover letter files are uploaded before the profile\'s', async () => {

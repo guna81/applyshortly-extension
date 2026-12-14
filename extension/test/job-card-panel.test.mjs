@@ -154,6 +154,76 @@ test("a job posting gets its match score, the card, and tailoring after a credit
   page.win.close();
 });
 
+test("a job page with no form shows Apply with its final score; a click starts the run that opens the form", async () => {
+  const page = jobPage();
+  let release;
+  page.handlers.jobScore = async () => {
+    await new Promise((r) => { release = r; });
+    return { ...CARD, status: "scored", llm: "done", scores: { ...CARD.scores, final: 86, provisional: false } };
+  };
+  await until(() => release, "scoring started");
+  assert.equal(page.shadow()?.querySelector(".launcher") ?? null, null, "the estimate doesn't show while the AI score is coming");
+  release();
+  const go = await until(() => page.shadow()?.querySelector(".launcher-go.job"), "Apply on the job page");
+  assert.equal(go.textContent, "Apply86% match");
+  assert.equal(go.getAttribute("aria-label"), "Apply, 86% match. Open this job's application form and fill it with ApplyShortly");
+  assert.equal(page.shadow().querySelector(".p"), null);
+
+  // × hides it on this page; the toolbar icon still opens the sidebar.
+  page.shadow().querySelector(".launcher-close").click();
+  assert.equal(page.shadow()?.querySelector(".launcher") ?? null, null);
+  page.message({ type: "toggleSidebar" });
+  await until(() => page.shadow()?.querySelector(".p.side"), "sidebar from the toolbar icon");
+  page.message({ type: "toggleSidebar" });
+  assert.equal(page.shadow()?.querySelector(".launcher") ?? null, null, "a hidden Apply stays hidden on this page");
+  await tick(50);
+  page.win.close();
+
+  // A click starts the run (it opens the job's application form, then fills it).
+  const again = jobPage();
+  again.handlers.jobScore = () => ({ ...CARD, status: "scored", llm: "done", scores: { ...CARD.scores, final: 86, provisional: false } });
+  (await until(() => again.shadow()?.querySelector(".launcher-go.job"), "Apply")).click();
+  await until(() => again.sent.some((m) => m.type === "start" && m.allowUntracked), "run started");
+  await tick(50);
+  again.win.close();
+
+  // On a page with both a job posting and an inline form, the button hides the provisional score
+  // while AI scoring runs, and dismissing it with × keeps it hidden even after scoring finishes.
+  let releaseBoth;
+  const both = jobPage({
+    html: `<script type="application/ld+json">${JSON.stringify(POSTING)}</script><h1>Senior Platform Engineer</h1><form><label for="cv">Resume / CV</label><input id="cv" type="file"><label for="fn">Full name</label><input id="fn"><button type="submit">Submit application</button></form>`,
+    hello: { mode: "idle", allowAutoDetect: true, autoShowLauncher: true, jobCheck: true },
+  });
+  both.handlers.jobScore = async () => {
+    await new Promise((r) => { releaseBoth = r; });
+    return { ...CARD, status: "scored", llm: "done", scores: { ...CARD.scores, final: 86, provisional: false } };
+  };
+  const bothGo = await until(() => both.shadow()?.querySelector(".launcher-go"), "Apply on form+job page");
+  await until(() => releaseBoth, "AI scoring in flight");
+  assert.equal(both.shadow()?.querySelector(".launcher-pct") ?? null, null, "provisional score is hidden while AI score is in flight");
+  assert.ok(bothGo);
+  both.shadow().querySelector(".launcher-close").click();
+  assert.equal(both.shadow()?.querySelector(".launcher") ?? null, null);
+  releaseBoth();
+  await tick(80);
+  assert.equal(both.shadow()?.querySelector(".launcher") ?? null, null, "finishing AI scoring does not bring back a dismissed Apply button");
+  both.message({ type: "toggleSidebar" });
+  await until(() => both.shadow()?.querySelector(".p.side"), "sidebar opens");
+  both.message({ type: "toggleSidebar" });
+  assert.equal(both.shadow()?.querySelector(".launcher") ?? null, null, "closing sidebar does not bring back a dismissed Apply button");
+  await tick(50);
+  both.win.close();
+});
+
+test("a job outside the user's preferences shows no Apply on the job page", async () => {
+  const page = jobPage();
+  page.handlers.jobCheck = () => ({ ...CARD, status: "filtered", llm: "unavailable", filter_reasons: ["Location"] });
+  await until(() => page.sent.some((m) => m.type === "jobCheck"), "checked");
+  await tick(100);
+  assert.equal(page.shadow()?.querySelector(".launcher") ?? null, null);
+  page.win.close();
+});
+
 test("nothing is sent when the setting is off or the page isn't a posting", async () => {
   const off = jobPage({ hello: { mode: "idle", allowAutoDetect: true, jobCheck: false } });
   await tick(1600);

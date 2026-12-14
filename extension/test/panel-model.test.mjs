@@ -609,13 +609,24 @@ test("applicationFormSignal shows the Apply button on any form that may be an ap
     fields: [{ kind: "text", label: "First Name" }, { kind: "text", label: "Email" }, { kind: "textarea", label: "Why us?" }],
     pathname: "/acme/jobs/1", hasSubmit: true, submitText: "Submit application",
   }), "possible", "a strict match is still checked by AI");
+  assert.equal(P.applicationFormSignal({
+    fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Name" }],
+    pathname: "/careers/1", submitText: "Sign up & apply",
+  }), "possible", "Sign up & apply still counts as applying");
+  assert.equal(P.applicationFormSignal({
+    fields: [{ kind: "text", label: "Nachricht" }, { kind: "text", label: "Standort" }],
+    pathname: "/bewerben", submitText: "Senden",
+  }), "possible", "German apply context still counts");
   for (const [page, why] of [
     [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], pathname: "/login" }, "sign-in"],
     [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], passwordShown: true }, "password box"],
     [{ fields: [{ kind: "text", label: "Full name" }, { kind: "text", label: "Card number" }] }, "payment"],
     [{ fields: [{ kind: "text", label: "Keywords" }, { kind: "text", label: "Location" }], submitText: "Search" }, "search form"],
+    [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], title: "Job Alerts", submitText: "Subscribe" }, "newsletter / job-alert sign-up"],
+    [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], submitText: "Notify me" }, "notify-me sign-up"],
     [{ fields: [{ kind: "text", label: "Email" }] }, "one box"],
     [{ fields: [{ kind: "checkbox", label: "Select row" }, { kind: "checkbox", label: "Select all" }] }, "no box to type in"],
     [{ fields: [{ kind: "text", label: "Quantity" }, { kind: "select", label: "Colour" }], pathname: "/shop/shoe" }, "no sign it is for a person"],
+    [{ fields: [{ kind: "text", label: "" }, { kind: "checkbox", label: "Show Phone Data Transfer to customers" }, { kind: "checkbox", label: "Show Car Mobile Holder to customers" }], pathname: "/seller/products" }, "phone or mobile in a toggle's label is not a contact box"],
   ]) assert.equal(P.applicationFormSignal(page), null, why);
 });
