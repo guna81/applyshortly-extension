@@ -110,7 +110,7 @@ PRICING
 An ApplyShortly account is required. Filling from your profile and saved answers is free. Optional AI features use ApplyShortly credits or your own supported AI provider key (OpenAI, Anthropic or Google Gemini); provider charges may apply. Personal AI keys are stored encrypted by ApplyShortly.
 
 PRIVACY
-The extension reads application forms on pages where you use it, and sends form questions, options and answers to ApplyShortly for filling, assistant and tracking features. While the form agent runs it also sends a description of the form and, when the page does not change, a screenshot of the visible tab, to choose the next step; these are not stored. Filled information is visible to the employer website, and submitting sends it and your attachments to that employer. It does not collect your general browsing history for advertising.
+The extension reads application forms on pages where you use it, and sends form questions, options and answers to ApplyShortly for filling, assistant and tracking features. While the form agent runs it also sends a description of the form and, when the page does not change, a screenshot of the visible tab, to choose the next step. Before it reads any page, the extension shows a short data notice and waits until you agree. With ApplyShortly AI, a troubleshooting record of a failed or stopped attempt may be kept, encrypted, for 7 days: the agent's steps with password text removed, the page's error messages and up to eight screenshots, never of a sign-in page. Filled information is visible to the employer website, and submitting sends it and your attachments to that employer. It does not collect your general browsing history for advertising.
 
 Privacy policy: https://applyshortly.com/privacy
 Open source (MIT): https://github.com/guna81/applyshortly-extension
@@ -262,9 +262,10 @@ forms. Review the completed fields and attachments before you submit.
 HOW IT WORKS
 
 1. Sign in at https://www.applyshortly.com and set up your profile and saved answers.
-2. Open a job application and start filling from the toolbar popup, press Alt+Shift+F,
-   or click the floating "Start applying" button that appears on detected job forms
-   (hide it per site from its menu, or turn it off in the popup).
+2. Open a job application: an Apply button with your match score appears on detected
+   job forms. Click it (or the toolbar icon, or press Alt+Shift+F) to open the sidebar,
+   and "Fill this form" starts filling. Hide the button on a site, or everywhere, from
+   the sidebar's Settings.
 3. Review the answers and complete anything that needs your input. On supported forms,
    you can answer questions in the panel or request an AI draft.
 

@@ -64,6 +64,18 @@ test("friendlyError picks the fixing action", () => {
   assert.equal(setup.action, "profile");
   assert.equal(setup.title, "Finish setting up your profile");
   assert.match(P.friendlyError("Not found", 404).title, /no longer exists/);
+  // 409s: settings can't fix an unconfirmed submission or a busy session.
+  const verify = P.friendlyError("Verify the previous submission before autofilling again.", 409);
+  assert.equal(verify.action, "verify");
+  assert.match(verify.detail, /whether it was submitted/);
+  assert.equal(verify.runId, null);
+  assert.equal(P.friendlyError("Resolve this attempt in Apply Queue.", 409).action, "verify");
+  const coded = P.friendlyError("Reworded later.", 409, undefined, "submission_unconfirmed", 42);
+  assert.equal(coded.action, "verify");
+  assert.equal(coded.runId, 42);
+  assert.equal(P.friendlyError("An agent decision is already running.", 409).action, "retry");
+  assert.equal(P.friendlyError("Start a new agent session for this application.", 409).action, "retry");
+  assert.equal(P.friendlyError("Website session changed. Open ApplyShortly again", 409).action, "settings");
 });
 
 test("sourceLabel", () => {
@@ -579,4 +591,31 @@ test("extractPageJob pulls real title and company when document.title is a wizar
     <head><title>Agentic AI Developer | RecruitBots AI | LinkedIn</title></head>
     <body><h1>Agentic AI Developer</h1></body></html>`);
   assert.equal(P.extractPageJob(linkedinDom.window.document).title, "Agentic AI Developer | RecruitBots AI | LinkedIn");
+});
+
+test("applicationFormSignal shows the Apply button on any form that may be an application, for the AI check to confirm", () => {
+  const googleForm = {
+    fields: [{ kind: "text", label: "Full Name" }, { kind: "text", label: "Email Id" }, { kind: "text", label: "Contact Number" }],
+    pathname: "/forms/d/e/abc/viewform",
+    title: "Talent to JOB Interest Form - Freshers 2026-27",
+    hasSubmit: true,
+    submitText: "Submit",
+  };
+  assert.equal(P.looksLikeApplicationForm(googleForm), false, "the strict rules still miss a plain interest form");
+  assert.equal(P.applicationFormSignal(googleForm), "possible");
+  assert.equal(P.applicationFormSignal({ fields: [{ kind: "file", label: "Resume/CV" }] }), "definite", "a resume upload needs no check");
+  assert.equal(P.applicationFormSignal({ frames: [{ src: "https://job-boards.greenhouse.io/embed/job_app?token=1" }], fields: [] }), "definite");
+  assert.equal(P.applicationFormSignal({
+    fields: [{ kind: "text", label: "First Name" }, { kind: "text", label: "Email" }, { kind: "textarea", label: "Why us?" }],
+    pathname: "/acme/jobs/1", hasSubmit: true, submitText: "Submit application",
+  }), "possible", "a strict match is still checked by AI");
+  for (const [page, why] of [
+    [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], pathname: "/login" }, "sign-in"],
+    [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], passwordShown: true }, "password box"],
+    [{ fields: [{ kind: "text", label: "Full name" }, { kind: "text", label: "Card number" }] }, "payment"],
+    [{ fields: [{ kind: "text", label: "Keywords" }, { kind: "text", label: "Location" }], submitText: "Search" }, "search form"],
+    [{ fields: [{ kind: "text", label: "Email" }] }, "one box"],
+    [{ fields: [{ kind: "checkbox", label: "Select row" }, { kind: "checkbox", label: "Select all" }] }, "no box to type in"],
+    [{ fields: [{ kind: "text", label: "Quantity" }, { kind: "select", label: "Colour" }], pathname: "/shop/shoe" }, "no sign it is for a person"],
+  ]) assert.equal(P.applicationFormSignal(page), null, why);
 });

@@ -36,6 +36,7 @@
           const err: any = new Error(res?.error ?? "No response from the extension");
           err.status = res?.status;
           err.code = res?.code;
+          err.runId = res?.runId;
           return reject(err);
         }
         resolve(res.data);
@@ -46,20 +47,44 @@
   /** @param {string} event @param {{note?: string, [key: string]: unknown}} [extra] */
   function report(event, extra = {}) {
     if (state?.appId == null) return Promise.resolve(null);
+    let beforeText: string | undefined;
     if (event === "submission_attempted") {
       if (!attemptPending) {
         receiptBaseline = receiptTexts();
         attemptUrl = location.href;
+        beforeText = pageText();
       }
       attemptPending = true;
       if (state.ctx?.app) state.ctx.app = { ...state.ctx.app, status: "submission_unconfirmed" };
+      scheduleSubmitCheck(state.appId);
     }
     // The API caps url at 2000 and note at 1000 characters.
     const payload: any = { application_id: state.appId, event, url: location.href.slice(0, 2000), ...extra };
     if (payload.note) payload.note = String(payload.note).slice(0, 1000);
-    return send({ type: "report", event: payload }).catch(
+    // beforeText stays in the extension (the AI submit check); it is not part of the report.
+    return send({ type: "report", event: payload, ...(beforeText !== undefined ? { beforeText } : {}) }).catch(
       (err: any) => console.warn("[JobHunt] report failed:", err?.message),
     );
+  }
+
+  /** What the page shows as text, for the AI submit check. */
+  const pageText = () => String(document.body?.innerText ?? document.body?.textContent ?? "").slice(0, 60_000);
+
+  // The site's own signals (a confirmation address, a known receipt phrase) are watched from the
+  // attempt on. If none has shown this long after it, the background asks the AI once to read the
+  // page; it only ever confirms, and only with words that are new on the page.
+  const SUBMIT_CHECK_DELAY_MS = 6000;
+  let submitCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  function scheduleSubmitCheck(appId) {
+    if (submitCheckTimer || submittedReported || appId == null) return;
+    submitCheckTimer = setTimeout(() => void runSubmitCheck(appId), SUBMIT_CHECK_DELAY_MS);
+  }
+  async function runSubmitCheck(appId) {
+    if (submittedReported) return;
+    const res: any = await send({ type: "submitCheck", afterText: pageText() }).catch(() => null);
+    if (!res?.confirmed || submittedReported) return;
+    if (!state) state = { appId, ctx: null, results: [] };
+    await markSubmitted(`AI read the employer's confirmation: “${String(res.evidence).slice(0, 300)}”`);
   }
 
   function reportFilled() {
@@ -794,7 +819,7 @@
           el.getAttribute("data-highlight") === "positive" &&
           [...el.querySelectorAll("h2")].some((h) => F.cleanLabel(h.textContent) === "Success")) return true;
       return text.length <= 600 && !/\b(not|unable|failed|error|already|cannot|couldn.t)\b/i.test(text) &&
-        /\b(?:your application (?:has been |was )?(?:successfully )?(?:submitted|received)|application (?:submitted|received) successfully|thank you for applying|thank you\s*[—–-]\s*our talent team will review your application|we (?:have )?received your application)\b/i.test(text);
+        /\b(?:your application (?:has been |was )?(?:successfully )?(?:submitted|received)|application (?:submitted|received) successfully|thank you for applying|we (?:have )?received your application)\b/i.test(text);
     }).map((el) => F.cleanLabel(el.textContent ?? ""));
   }
 
@@ -951,6 +976,9 @@
     get chat() { return chat; },
     get submittedReported() { return submittedReported; },
     get pageCount() { return pageCount(); },
+    get job() { return job; },
+    jobAct: (action: string, args: any = {}) => jobAct(action, args),
+    formDetected: () => pageApplicationCheck(),
     AUTO_APPLY_DELAY_S,
     agentControl, askAssistant, autoApply, markSubmitted, outlineTarget, resumeAgent, run: start, send,
     launch: launchFromButton,
@@ -976,6 +1004,8 @@
   let autoShowLauncherOn = false;
   let launcherShown = false;
   let launcherDismissedUrl = "";
+  // Addresses whose form the AI check found is not a job application: no Apply button there.
+  const notApplicationUrls = new Set<string>();
   let detectObserver: MutationObserver | null = null;
   let detectTimer: any = null;
   // Watching the page costs a field scan per burst of changes, so it runs only for a while after a
@@ -991,7 +1021,8 @@
     if (detectTimer) { clearTimeout(detectTimer); detectTimer = null; }
   }
 
-  function pageApplicationCheck() {
+  /** The page's form as the Apply button's rules see it, with how sure they are; null when none. */
+  function pageFormSignal(): { signal: "definite" | "possible"; page: any } | null {
     try {
       const all = F.collectFields(document);
       const submitBtn = F.findSubmitButton(document, all, { includeDisabled: true });
@@ -1030,7 +1061,7 @@
           title: F.cleanLabel(f.getAttribute("title") || f.getAttribute("aria-label") || ""),
         }))
         .filter((f) => f.src || f.title);
-      return P.looksLikeApplicationForm({
+      const page = {
         fields,
         frames,
         pathname: location.pathname,
@@ -1039,19 +1070,51 @@
         passwordShown,
         submitText,
         pageHeading,
-      });
+      };
+      const signal = P.applicationFormSignal(page);
+      return signal ? { signal, page } : null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  /** Whether the page shows a form that may be a job application, and the AI check hasn't said otherwise. */
+  function pageApplicationCheck() {
+    return !notApplicationUrls.has(location.href) && Boolean(pageFormSignal());
+  }
+
+  /**
+   * Asks the AI check (background formCheck) whether this possible form is a job application, and
+   * hides the Apply button when it is not. Labels only, never typed values; an error keeps the button.
+   */
+  async function confirmApplicationForm(page: any) {
+    const href = location.href;
+    const verdict = await send({
+      type: "formCheck",
+      page: {
+        title: page.title,
+        heading: page.pageHeading,
+        submitText: page.submitText,
+        fields: page.fields.filter((f: any) => !f.search).map((f: any) => ({ kind: f.kind, label: f.label })),
+      },
+    }).catch(() => "unclear");
+    if (verdict !== "not_application" || location.href !== href) return;
+    notApplicationUrls.add(href);
+    if (!launcherShown || state || agent) return;
+    launcherShown = false;
+    panel.formRejected();
   }
 
   function maybeShowLauncher() {
     if (!chrome.runtime?.id) { stopAutoDetect(); return; }
     if (!autoShowLauncherOn || !allowAutoDetect || state || agent || launcherShown || launcherDismissedUrl === location.href) return;
-    if (!pageApplicationCheck()) return;
+    if (notApplicationUrls.has(location.href)) return;
+    const found = pageFormSignal();
+    if (!found) return;
     launcherShown = true;
     stopAutoDetect();
     void panel.showLauncher();
+    if (found.signal !== "definite") void confirmApplicationForm(found.page);
   }
 
   function startAutoDetect(windowMs = DETECT_WINDOW_MS) {
@@ -1070,7 +1133,8 @@
           maybeShowLauncher();
         }, 400);
       });
-      detectObserver.observe(document.documentElement, { childList: true, subtree: true });
+      // The document, not <html>: some sites replace <html> while they start up.
+      detectObserver.observe(document, { childList: true, subtree: true });
     }
     if (!detectTimer) {
       detectTimer = setTimeout(() => {
@@ -1097,7 +1161,7 @@
     startAutoDetect();
   }
   // The Navigation API sees the page's own pushState/replaceState; the other two cover older routes.
-  const onUrlChange = () => { checkLauncherUrl(); checkConfirmation(); };
+  const onUrlChange = () => { checkLauncherUrl(); checkConfirmation(); scheduleJobCheck(1500); };
   try { (globalThis as any).navigation?.addEventListener?.("currententrychange", onUrlChange); } catch { /* not available */ }
   addEventListener("popstate", onUrlChange);
   addEventListener("hashchange", onUrlChange);
@@ -1110,6 +1174,160 @@
     },
     { capture: true, passive: true },
   );
+
+  // ------------------------------------------------------------------ job card (see job-card.ts)
+
+  // On a job posting the user opens, the card shows their match score, their profile at a glance and
+  // tailoring for the job. The page is read only once it looks like a single posting, and sent once.
+  const J = (globalThis as any).JobHuntJobCard;
+  let jobCheckAllowed = false;
+  let job: any = null; // {key, status: "checking" | "ready" | "error", data, error, busy}
+  let jobSeq = 0;
+  let jobWatch: MutationObserver | null = null;
+  let jobTimer: any = null;
+  const JOB_WATCH_MS = 20_000;
+
+  function stopJobWatch() {
+    jobWatch?.disconnect();
+    jobWatch = null;
+    clearTimeout(jobTimer);
+    jobTimer = null;
+  }
+
+  const readJob = () => J.readJobPage(document, location.href, pageJob());
+
+  /** A page (or a same-tab route) loaded: watch it a while for a job posting, then check it once. */
+  function scheduleJobCheck(delay = 1200) {
+    if (!J || !jobCheckAllowed || !chrome.runtime?.id) return;
+    const key = J.jobPageKey(location.href);
+    if (job?.key === key) return;
+    stopJobWatch();
+    jobSeq++;
+    if (job) dropJob();
+    const until = Date.now() + JOB_WATCH_MS;
+    const attempt = () => {
+      jobTimer = null;
+      if (J.jobPageKey(location.href) !== key) return;
+      const page = readJob();
+      if (J.looksLikeJobPosting(page.signals)) {
+        stopJobWatch();
+        void checkJob(key, page);
+      } else if (Date.now() > until) stopJobWatch();
+    };
+    jobWatch = new MutationObserver(() => {
+      if (Date.now() > until) return stopJobWatch();
+      if (!jobTimer) jobTimer = setTimeout(attempt, 700);
+    });
+    jobWatch.observe(document.documentElement, { childList: true, subtree: true });
+    jobTimer = setTimeout(attempt, delay);
+  }
+
+  /** The page moved off its job: hide the card and clear the score on the toolbar icon. */
+  function dropJob() {
+    job = null;
+    panel.jobChanged({ fresh: true });
+    void send({ type: "jobClear" }).catch(() => {});
+  }
+
+  async function checkJob(key: string, page: any, fresh = false) {
+    const seq = ++jobSeq;
+    job = { key, status: "checking", data: null, error: null, busy: null };
+    panel.jobChanged({ fresh: !fresh }); // a check the user asked for keeps the card open
+    try {
+      const data: any = await send({
+        type: "jobCheck",
+        fresh,
+        page: { title: page.title, company: page.company, location: page.location, description: page.description },
+      });
+      if (seq !== jobSeq) return;
+      job = { ...job, status: "ready", data };
+      panel.jobChanged();
+      if (data?.llm === "available") await scoreJob(seq);
+    } catch (err: any) {
+      if (seq !== jobSeq) return;
+      // A page that turned out not to describe a job (422) stays quiet unless the user asked.
+      if (err?.status === 422 && !fresh) return dropJob();
+      job = { ...job, status: "error", error: J.errorText(err) };
+      panel.jobChanged();
+    }
+  }
+
+  async function scoreJob(seq: number) {
+    job = { ...job, busy: { kind: "score" } };
+    panel.jobChanged();
+    try {
+      const data = await send({ type: "jobScore", jobId: job.data.job_id });
+      if (seq === jobSeq) job = { ...job, data, busy: null };
+    } catch {
+      if (seq === jobSeq) job = { ...job, busy: null }; // the estimate stands
+    }
+    panel.jobChanged();
+  }
+
+  const ALLOWED_FILE_TYPES = new Set([
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ]);
+  function saveFile(file: any, open: boolean) {
+    const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
+    const type = ALLOWED_FILE_TYPES.has(file.type) ? file.type : "application/octet-stream";
+    const url = URL.createObjectURL(new Blob([bytes], { type }));
+    if (open) window.open(url, "_blank", "noopener");
+    else {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.name;
+      a.rel = "noopener";
+      a.click();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  /** The card's buttons. Generating asks first when it spends credits (see panel-view jobConfirm). */
+  async function jobAct(action: string, args: any = {}) {
+    if (!J) return;
+    if (action === "check") {
+      // On request only: later pages are still checked only when the setting allows it.
+      stopJobWatch();
+      const checking = checkJob(J.jobPageKey(location.href), readJob(), true); // sets `job` before its first await
+      panel.openJob();
+      return checking;
+    }
+    if (!job?.data) return;
+    const seq = jobSeq;
+    if (action === "website") {
+      return send({ type: "jobOpenWebsite", jobId: job.data.job_id, target: args.target }).catch((err) => {
+        job = { ...job, error: J.errorText(err) };
+        panel.jobChanged();
+      });
+    }
+    if (action === "file") {
+      try {
+        saveFile(await send({ type: "jobFile", jobId: job.data.job_id, kind: args.kind, format: args.format }), args.open === true);
+      } catch (err) {
+        job = { ...job, error: J.errorText(err) };
+        panel.jobChanged();
+      }
+      return;
+    }
+    if (action !== "tailor") return;
+    job = { ...job, error: null, busy: { kind: args.kind, action: args.action } };
+    panel.jobChanged();
+    try {
+      const data: any = await send({ type: "jobTailor", jobId: job.data.job_id, kind: args.kind, action: args.action });
+      if (seq !== jobSeq) return;
+      job = { ...job, data, busy: null };
+      // This tab is filling the same application: upload the resume the user just chose.
+      const appId = data?.application?.id;
+      if (args.kind === "resume" && args.action !== "generate" && state && appId != null && state.appId === appId) {
+        state.resume = await loadResume(appId);
+      }
+    } catch (err) {
+      if (seq !== jobSeq) return;
+      job = { ...job, busy: null, error: J.errorText(err) };
+    }
+    panel.jobChanged();
+  }
 
   async function launchFromButton() {
     launcherDismissedUrl = location.href;
@@ -1179,7 +1397,7 @@
       return true;
     } catch (err: any) {
       agent = null;
-      const e = P.friendlyError(err?.message, err?.status, state?.ctx?.baseUrl, err?.code);
+      const e = P.friendlyError(err?.message, err?.status, state?.ctx?.baseUrl, err?.code, err?.runId);
       chat.lines.push({ role: "assistant", local: true, error: true, text: `I couldn't click through this form: ${e.detail || e.title} You can finish it on the page; I'll keep helping here.` });
       panel.agent(true);
       return false;
@@ -1308,7 +1526,33 @@
       return;
     }
     if (msg?.type === "settingsChanged") {
+      if ("jobCheck" in msg) {
+        jobCheckAllowed = msg.jobCheck === true;
+        if (!jobCheckAllowed) { stopJobWatch(); jobSeq++; if (job) dropJob(); }
+        else scheduleJobCheck();
+      }
       applySettingPatch(msg);
+      sendResponse({ ok: true });
+      return;
+    }
+    // The toolbar icon: the sidebar opens on this page. Settings changed elsewhere: it shows the new values.
+    if (msg?.type === "openSidebar") {
+      panel.openSidebar();
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg?.type === "toggleSidebar") {
+      panel.toggleSidebar();
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg?.type === "prefsChanged") {
+      panel.prefsChanged();
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg?.type === "jobCheckNow") {
+      void jobAct("check");
       sendResponse({ ok: true });
       return;
     }
@@ -1329,6 +1573,8 @@
     } catch {
       return; // extension reloaded or not configured; stay quiet on unrelated pages
     }
+    jobCheckAllowed = hello.jobCheck === true;
+    scheduleJobCheck();
     if (hello.mode === "idle") {
       allowAutoDetect = hello.allowAutoDetect === true;
       autoShowLauncherOn = allowAutoDetect && hello.autoShowLauncher === true;
@@ -1360,6 +1606,8 @@
         await markSubmitted("confirmation page");
         return;
       }
+      // The submit moved to a page the site's signals don't recognise: the AI reads it once.
+      if (hello.attemptPending) scheduleSubmitCheck(hello.appId);
       const empty = F.collectFields(document).filter((f) => ["text", "select", "radio"].includes(f.kind) && F.isEmpty(f));
       if (!empty.length) return;
     }

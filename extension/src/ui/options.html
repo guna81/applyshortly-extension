@@ -24,14 +24,20 @@
     </nav>
     <div class="settings-layout">
     <div class="settings-primary">
-    <div id="connCard" class="card conn-card" role="status" aria-live="polite">
-      <span class="status-dot" id="dot"></span>
-      <div class="grow">
-        <b id="connTitle">Checking connection…</b>
-        <div id="connDetail" class="muted"></div>
-      </div>
-      <button id="retest" type="button" hidden>Try again</button>
-    </div>
+    <section class="card settings-card data-notice" id="dataNotice" aria-labelledby="dataNoticeTitle" hidden>
+      <div class="section-heading"><div><span class="eyebrow">BEFORE YOU START</span><h2 id="dataNoticeTitle">What the extension reads and sends</h2>
+        <p class="section-description">The extension reads and sends nothing from web pages until you agree.</p></div></div>
+      <ul class="notice-list">
+        <li><b>Application forms.</b> When you start it on a page, or Auto apply or Autopilot runs it for you, the extension reads that page's form: its address, questions, choices, buttons and current answers. It sends them to ApplyShortly to fill the form, draft answers and track the application.</li>
+        <li><b>Your AI provider.</b> The Agent based form assistant sends a description of the page, and screenshots of the tab when "Send page screenshots to the AI" is on, to the AI you choose: ApplyShortly AI, or your own provider, which receives them directly.</li>
+        <li><b>Forms that may be applications.</b> With "Apply button on forms" on, a page whose form may be a job application has its address (without the part after "?"), title, heading, submit button text and field labels sent to your AI (ApplyShortly AI, free, or your own provider) to check that it is one. Never what is typed into the fields.</li>
+        <li><b>Job pages.</b> With "Match score on job pages" on, the posting's address, title, company, location and description go to ApplyShortly to score the job.</li>
+        <li><b>Troubleshooting.</b> With ApplyShortly AI, a record of a failed or stopped attempt may be kept: the agent's steps (password text removed), the page's error messages and up to eight screenshots, never of a sign-in page. It is encrypted, seen only by ApplyShortly administrators and deleted after 7 days.</li>
+        <li><b>Not collected.</b> Your general browsing history. Your data is not sold or used for advertising. Answers filled into a form are visible to that employer's site.</li>
+      </ul>
+      <p class="hint">Details: <a id="privacyLink" href="https://applyshortly.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and <a id="termsLink" href="https://applyshortly.com/terms" target="_blank" rel="noopener noreferrer">Terms</a>. You can stop by logging out or removing the extension.</p>
+      <div class="actions"><button id="agreeDataNotice" type="button" class="primary">I agree</button></div>
+    </section>
 
     <section class="card settings-card" id="profileSetupCard" hidden>
       <div class="section-heading">
@@ -47,7 +53,16 @@
     </section>
 
     <section class="card settings-card" id="account">
-      <div class="section-heading"><div><span class="eyebrow">YOUR ACCOUNT</span><h2>Connection</h2><p class="section-description">Connect your profile to fill applications.</p></div></div>
+      <div class="section-heading"><div><span class="eyebrow">YOUR ACCOUNT</span><h2>Connection</h2></div></div>
+      <!-- The connection's status heads the Account card: one place says whether you're connected. -->
+      <div id="connCard" class="card conn-card" role="status" aria-live="polite">
+        <span class="status-dot" id="dot"></span>
+        <div class="grow">
+          <b id="connTitle">Checking connection…</b>
+          <div id="connDetail" class="muted"></div>
+        </div>
+        <button id="retest" type="button" hidden>Try again</button>
+      </div>
       <div class="account-controls">
         <p id="accountSummary" hidden></p>
         <div class="actions">
@@ -109,41 +124,58 @@
     <section class="card settings-card preferences-card" id="preferences">
       <span class="eyebrow">YOUR WORKFLOW</span><h2>Preferences</h2>
       <p class="section-description">Decide how the extension helps you apply.</p>
-      <label>Extension form filling method
-        <select id="extensionEngine"><option value="auto">Auto</option><option value="ai_led">Agent based form assistant</option><option value="rules_led">Rule based form assistant</option></select>
+      <label>Form engine
+        <select id="extensionEngine"><option value="auto">Auto: rules first, then the agent</option><option value="ai_led">Agent based</option><option value="rules_led">Rule based (no AI credits)</option></select>
       </label>
-      <p class="hint">Applies to new extension sessions on this device. Auto fills known profile and saved answers locally first, then uses the AI agent to review and complete the rest when credits or a custom provider are available.</p>
+      <p class="hint">For new sessions on this device. Auto fills what your profile and saved answers already cover, then the AI agent reviews and completes the rest when credits or your own provider are available.</p>
       <label class="switch-row" id="toolOptions">
         <span>Send page screenshots to the AI
-          <small class="muted">The Agent based form assistant agent can look at an image of the page, with its fields numbered, as well as read its text. The image goes to your selected AI provider only, is never stored by ApplyShortly, and a provider that does not accept images gets text only. Turn off to send text only.</small></span>
+          <small class="muted">Lets the Agent based form assistant see the page as well as read it. Off: text only.</small></span>
         <input id="agentVision" type="checkbox" class="switch" role="switch">
       </label>
+      <details class="more">
+        <summary>What is sent</summary>
+        <p class="hint">An image of the page with its fields numbered goes to your selected AI provider; a provider that does not accept images gets text only. With ApplyShortly AI, up to eight screenshots of a failed or stopped attempt may be kept for troubleshooting for 7 days (never of a sign-in page).</p>
+      </details>
       <label class="switch-row">
-        <span>Auto-show Apply button on job forms
-          <small class="muted">Shows a floating “Start applying” button when a job application form is detected on the page. On by default. Hide it on a site from the button’s ⋯ menu.</small>
+        <span>Apply button on application forms
+          <small class="muted">Shows an Apply button on the right edge when a page has a job application form. Click it to open the sidebar. To skip a site, choose “Never show on …” in the sidebar’s Settings.</small>
           <small class="muted" id="launcherHidden" hidden><span id="launcherHiddenText"></span> <button type="button" id="launcherShowEverywhere" class="link">Show on all sites again</button></small></span>
         <input id="autoShowLauncher" type="checkbox" class="switch" role="switch">
       </label>
       <label class="switch-row">
+        <span>Match score on job pages
+          <small class="muted">Scores job postings you open against your profile, with tailoring for the job.</small></span>
+        <input id="autoCheckJobs" type="checkbox" class="switch" role="switch">
+      </label>
+      <details class="more">
+        <summary>What is sent</summary>
+        <p class="hint">Only from a single job posting: its title, company, location and description go to ApplyShortly. The job is saved to your account (not to Applications until you tailor for it). Nothing is sent from other pages, or from sites you chose “Never show on”.</p>
+      </details>
+      <label class="switch-row">
         <span>Auto submit
-          <small class="muted">When enabled, automatically clicks Submit once every required field is answered, after a 3-second countdown you can cancel. Off: the agent stops for you to review and submit.</small></span>
+          <small class="muted">Once every required field is answered, clicks the form’s Submit after a 3-second countdown you can cancel. Off: you review and submit.</small></span>
         <input id="autoApply" type="checkbox" class="switch" role="switch">
       </label>
       <label class="switch-row">
         <span>Fill optional fields
-          <small class="muted">On: the agent fills optional fields from your profile and saved answers, and asks you about the rest once (you can skip). Off: it fills and asks about required fields only, and leaves every optional field for you.</small></span>
+          <small class="muted">Also fills optional fields from your profile and saved answers, and asks about the rest once (you can skip). Off: required fields only.</small></span>
         <input id="fillOptional" type="checkbox" class="switch" role="switch">
       </label>
       <label class="switch-row">
         <span>Auto-draft open-ended answers
-          <small class="muted">When enabled, the selected AI provider automatically drafts open-ended and long-form answers from your profile and the job description. Factual questions are never invented. You can still request a draft per question when this is off.</small></span>
+          <small class="muted">Drafts long and open-ended answers from your profile and the job. Factual answers are never invented. Off: ask for a draft per question.</small></span>
         <input id="aiDrafts" type="checkbox" class="switch" role="switch">
       </label>
       <label class="switch-row">
         <span>Save submitted screening answers to my Answer Bank
-          <small class="muted">When enabled, reusable screening answers you provide or approve on submitted forms are saved to your ApplyShortly Answer Bank for future applications. Contact details, passwords, consent boxes, demographics and job-specific answers are never saved, and you can edit or delete saved answers anytime.</small></span>
+          <small class="muted">Saves reusable screening answers from submitted forms, so the next application can use them.</small></span>
         <input id="saveLearnedAnswers" type="checkbox" class="switch" role="switch">
       </label>
+      <details class="more">
+        <summary>What is never saved</summary>
+        <p class="hint">Contact details, passwords, consent boxes, demographics and job-specific answers are never saved. You can edit or delete saved answers in ApplyShortly anytime.</p>
+      </details>
       <label class="switch-row">
         <span>Let the extension open a window for Autopilot sign-in jobs
           <small class="muted">For jobs that need your signed-in browser (Workday, Taleo and similar), this extension
@@ -174,8 +206,8 @@
       <ol class="how">
         <li><b>Start it.</b> In ApplyShortly, choose <b>Open &amp; Autofill</b> on a job. Or, on any application page, click
           the extension icon<span id="shortcutHint"></span>.</li>
-        <li><b>Review.</b> A panel at the bottom right lists what was filled and what still needs you. Click a row to
-          jump to that field. Green means filled, amber means check it, red means it's your turn.</li>
+        <li><b>Review.</b> The ApplyShortly sidebar on the right fills what your profile covers and asks you, in
+          its chat, about anything it doesn't know. Answer there, or fill the field on the form yourself.</li>
         <li><b>Submit.</b> Click the form's own Submit button. ApplyShortly moves the job to <i>Submitted</i> for you.
           Or use <b>Auto submit</b>: once every required field is answered, it clicks Submit for you after a
           3-second countdown you can cancel.</li>

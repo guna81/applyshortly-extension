@@ -748,7 +748,7 @@ export class Agent {
     this.last = null;
     this.recoveries = [];
     this.fillingNotice = null;
-    driver.onDetached = () => this.stop("You closed the debugging bar, so the agent stopped.");
+    driver.onDetached = () => this.stop("You closed the debugging bar, so the agent stopped.", "debugger_detached");
     // The same guarded, verified commands a host assistant gets; this controller never submits.
     this.runner = new CommandRunner({ driver, policy: {
       blockers: false, // blocker handoffs are handled by this loop and the platform policy
@@ -799,8 +799,19 @@ export class Agent {
   resume() { this.progressGuard.reset(); this.paused = false; this.status = "running"; this.emit(); this.input("resume"); }
   pause() { this.controlRevision += 1; this.paused = true; this.status = "paused"; this.emit(); }
 
-  stop(reason = "Stopped. The form is yours to finish.") {
+  /**
+   * Ends the run. `code` says why, for the platform's troubleshooting records (a FailureCode:
+   * "cancelled" for the user's Stop, "tab_closed", "page_reloaded", ...); null reports nothing.
+   * A run that already reached an outcome (ready, submitted, failed) is not reported again.
+   */
+  stop(reason = "Stopped. The form is yours to finish.", code: string | null = "cancelled") {
     if (this.stopped) return;
+    const ended = ["ready", "submitted", "failed"].includes(this.status);
+    // The agent had handed the form back (it could not continue): that, not the stop, is the cause.
+    const gaveUp = this.last?.question?.reason === "agent_gave_up";
+    if (code && !ended) {
+      void Promise.resolve(this.report?.("stopped", { failure_code: gaveUp ? "agent_gave_up" : code, message: reason }, this.url)).catch(() => {});
+    }
     this.stopped = true;
     this.status = "stopped";
     this.say(reason);
@@ -845,7 +856,7 @@ export class Agent {
       try { return await attempt(); }
       catch (error) {
         // The platform's per-run budget is spent: retrying cannot help and the provider is not at fault.
-        if (/\brun limit\b/i.test(String(explain(error)))) throw new Error("The form agent reached its limit for this application, so it stopped. Finish the remaining fields on the page.");
+        if (/\brun limit\b/i.test(String(explain(error)))) throw Object.assign(new Error("The form agent reached its limit for this application, so it stopped. Finish the remaining fields on the page."), { failure_code: "agent_budget" });
         if (!transientStepError(error) || (!local && !body.request_id) || this.stopped || pauses >= 3 || (this.planner === "platform" && this.fallbackStep)) throw error;
         this.pause();
         const detail = String(explain(error)).slice(0, 200);
@@ -1213,12 +1224,13 @@ export class Agent {
       }
     } catch (error) {
       const message = explain(error);
+      const failureCode = (error as any)?.failure_code ?? "unknown";
       this.status = "failed";
       this.say(`The agent stopped: ${message}`);
-      this.last = { ...this.last, failure_code: "unknown" };
+      this.last = { ...this.last, failure_code: failureCode };
       this.emit({ message });
       // An older platform without the agent is not a failure of this application.
-      if (!unsupported(error)) await this.report("failed", { failure_code: "unknown", message }, this.url).catch(() => {});
+      if (!unsupported(error)) await this.report("failed", { failure_code: failureCode, message }, this.url).catch(() => {});
     } finally {
       await this.driver.detach();
     }

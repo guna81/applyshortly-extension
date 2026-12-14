@@ -119,11 +119,36 @@ async function test() {
   }
   return false;
 }
+/** The one-time data notice: shown until the user agrees on this device. */
+async function showDataNotice() {
+  const notice = await send("dataNotice");
+  $("dataNotice").hidden = notice.agreed;
+  const base = (await send("connectionSettings")).baseUrl;
+  if (base) {
+    $("privacyLink").href = `${base}/privacy`;
+    $("termsLink").href = `${base}/terms`;
+  }
+  return notice.agreed;
+}
+$("agreeDataNotice").addEventListener("click", async () => {
+  $("agreeDataNotice").disabled = true;
+  try {
+    await send("agreeDataNotice");
+    $("dataNotice").hidden = true;
+  } catch (error: any) {
+    setMsg(error?.message, "bad");
+  } finally {
+    $("agreeDataNotice").disabled = false;
+  }
+});
+
 async function load() {
+  await showDataNotice();
   const s = await send("connectionSettings");
   $("extensionEngine").value = ["auto", "ai_led", "rules_led"].includes(s.extensionEngine) ? s.extensionEngine : "auto";
   $("agentVision").checked = s.agentVision !== false;
   $("autoShowLauncher").checked = s.autoShowLauncher !== false;
+  $("autoCheckJobs").checked = s.autoCheckJobs !== false;
   showHiddenSites(s.launcherHiddenSites);
   $("autoApply").checked = s.autoApply === true;
   $("fillOptional").checked = s.fillOptional !== false;
@@ -202,7 +227,8 @@ async function signIn(interactive: boolean) {
     $("pairingMsg").textContent = interactive ? "Complete sign-in in the ApplyShortly window…" : "Checking your ApplyShortly sign-in…";
     const result = await send("browserSignIn", { interactive });
     if (result.state === "legacy") { legacy = true; await pollSignIn(); return; }
-    $("pairingMsg").textContent = result.state === "connected" ? "Account connected." : "Sign in with ApplyShortly to connect.";
+    // Not connected is already said by the status at the top of the card: only an ended sign-in needs a line here.
+    $("pairingMsg").textContent = result.state === "connected" ? "Account connected." : interactive ? "Sign-in didn't finish. You can start again." : "";
     if (result.state === "connected") await test();
   } catch (error: any) { $("pairingMsg").textContent = error?.message; }
   finally { if (!legacy) { $("signin").disabled = false; $("cancelSignin").hidden = true; } }
@@ -249,6 +275,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     $("autoShowLauncher").checked = changes.autoShowLauncher.newValue !== false;
   }
   if ("launcherHiddenSites" in changes && $("launcherHidden")) showHiddenSites(changes.launcherHiddenSites.newValue);
+  if ("autoCheckJobs" in changes && $("autoCheckJobs")) $("autoCheckJobs").checked = changes.autoCheckJobs.newValue !== false;
   if (!("token" in changes)) return;
   if (changes.token.newValue) $("pairingMsg").textContent = ""; // e.g. a stale "Logged out."
   void test();
@@ -301,6 +328,11 @@ $("extensionEngine").addEventListener("change", async (event) => {
 $("agentVision").addEventListener("change", async (event) => {
   await chrome.storage.local.set({ agentVision: /** @type {HTMLInputElement} */ (event.target).checked });
   $("prefMsg").textContent = "Saved for new extension sessions";
+});
+$("autoCheckJobs").addEventListener("change", async (event) => {
+  await chrome.storage.local.set({ autoCheckJobs: /** @type {HTMLInputElement} */ (event.target).checked });
+  $("prefMsg").textContent = "Saved";
+  setTimeout(() => ($("prefMsg").textContent = ""), 1500);
 });
 $("autoShowLauncher").addEventListener("change", async (event) => {
   await chrome.storage.local.set({ autoShowLauncher: /** @type {HTMLInputElement} */ (event.target).checked });

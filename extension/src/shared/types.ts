@@ -35,6 +35,8 @@ export interface ExtensionSettings {
   autoApply?: boolean;
   autoShowLauncher?: boolean;
   launcherHiddenSites?: string[];
+  /** Check the match score of job postings the user opens (the job card); on by default. */
+  autoCheckJobs?: boolean;
   disableCreditFallback?: boolean;
   connectionType?: string;
   [key: string]: unknown;

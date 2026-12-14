@@ -13,10 +13,14 @@ import { modelBody } from "../src/shared/model-turn.js";
 import { completeTools } from "../src/shared/custom-ai.js";
 import { autoApplyUrl } from '../src/shared/bridge.js';
 import { webcrypto } from 'node:crypto';
+// Added 2026-12-10: background.js imports the job card service; the harness strips imports, so it is supplied here.
+import { JOB_CARD_MESSAGES, jobCardHandlers, tailorPath } from '../src/job-card-service.js';
+// Added 2026-12-13: background.js imports the AI submit check; the harness strips imports, so it is supplied here.
+import { PAGE_TEXT_CHARS, customSubmitCheck, pageChanged, verifySubmitCheck } from '../src/shared/submit-check.js';
 
-function harness({ autofillId = null, autoCode = null, claimed = false, blocked = false, revoked = false, accountRevoked = false, wrongState = false, wrongCallback = false, cancelExchange = false, configStatus = 200, invalidConfig = false, configNetworkError = false, signedOut = false, declined = false, noProfile = false, autopilotItem = null, reportFailures = 0, packagedOrigin = "http://localhost:3000", engine = "rules_led", customNegotiation = true, capabilityFailure = false, localPlanner = true, appFiles = {}, profileFiles = {} } = {}) {
-  const local = { baseUrl: 'http://localhost:3000', token: 'fixture-bearer', aiDrafts: false, extensionEngine: engine };
-  const session = {};
+function harness({ autofillId = null, autoCode = null, claimed = false, blocked = false, revoked = false, accountRevoked = false, wrongState = false, wrongCallback = false, cancelExchange = false, configStatus = 200, invalidConfig = false, configNetworkError = false, signedOut = false, declined = false, noProfile = false, autopilotItem = null, reportFailures = 0, packagedOrigin = "http://localhost:3000", engine = "rules_led", customNegotiation = true, capabilityFailure = false, localPlanner = true, appFiles = {}, profileFiles = {}, sessionData = {}, dataNotice = true, missingApps = [], lookupApp = null, submitCheckAnswer = { verdict: 'unclear', evidence: '' } } = {}) {
+  const local = { baseUrl: 'http://localhost:3000', token: 'fixture-bearer', aiDrafts: false, extensionEngine: engine, ...(dataNotice ? { dataNotice: { version: '2026-12-13' } } : {}) };
+  const session = { ...sessionData };
   const access = [];
   const calls = [];
   const agentInstances = [];
@@ -31,7 +35,7 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
   const timers = [];
   const area = (data, name) => ({
     setAccessLevel: async (value) => access.push(value.accessLevel),
-    get: async (keys) => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((key) => key in data).map((key) => [key, data[key]])),
+    get: async (keys) => keys === null ? { ...data } : Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((key) => key in data).map((key) => [key, data[key]])),
     set: async (value) => {
       const changes = {};
       for (const [k, v] of Object.entries(value)) {
@@ -47,11 +51,12 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
   });
   const runtime = {
     id: 'fixture-extension', getURL: (path) => `chrome-extension://fixture-extension/${path}`,
-    onMessage: { addListener: (fn) => { listener = fn; } }, onInstalled: { addListener() {} }, openOptionsPage: async () => {},
+    onMessage: { addListener: (fn) => { listener = fn; } }, onInstalled: { addListener() {} }, openOptionsPage: async () => { calls.push('openOptions'); },
   };
-  class BridgeError extends Error { constructor(status, message) { super(message); this.status = status; } }
+  class BridgeError extends Error { constructor(status, message, code) { super(message); this.status = status; if (code) this.code = code; } }
   class JobHuntBridge {
     agentCapabilities(custom, choice) { calls.push({ capabilities: custom, choice }); if (capabilityFailure) return Promise.reject(new Error('Offline')); return Promise.resolve({ extension_engine: choice, guarded_commands: true, local_planner: localPlanner, agent_engine: engine, verified_commands: true, ...(custom && customNegotiation ? { planner: "custom" } : {}) }); }
+    submitCheck(body) { calls.push({ submitCheck: body }); return Promise.resolve({ confirmed: submitCheckAnswer.verdict === 'submitted', ...submitCheckAnswer }); }
     agentModel(body) { calls.push({ agentModel: body }); return Promise.resolve({ text: JSON.stringify({ status: "ask_user", message: "Need answer", question: { kind: "question", text: "Please answer" } }) }); }
     agentStep(body) { calls.push({ agentStep: body }); return Promise.resolve({}); }
     aiSettings() { return { mode: "platform", configured: [] }; }
@@ -62,9 +67,9 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
     profile() { if (noProfile) throw new BridgeError(404, 'Profile not created yet'); return { full_name: 'Fixture', ...profileFiles }; }
     resume(url) { calls.push({ file: url }); return Promise.resolve({ name: 'resume.pdf', type: 'application/pdf', base64: 'UkVT' }); }
     coverLetter(url) { calls.push({ file: url }); return Promise.resolve(url.includes('missing') ? null : { name: 'Fixture_Cover_Letter.pdf', type: 'application/pdf', base64: 'Q0w=' }); }
-    async application(id) { if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return { id, ...appFiles }; }
+    async application(id) { calls.push({ application: id }); if (blocked) throw new BridgeError(409, 'Verify the previous submission'); if (missingApps.includes(id)) throw new BridgeError(404, 'Application not found'); return { id, ...appFiles }; }
     claimAutoApply(id, code) { calls.push({ claim: { id, code } }); return { auto_submit: claimed }; }
-    lookup() { if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return null; }
+    lookup(url) { calls.push({ lookup: url }); if (blocked) throw new BridgeError(409, 'Verify the previous submission'); return lookupApp; }
     trackApplication(body) { calls.push({ tracked: body }); return { id: 91, title: body.title, status: 'saved' }; }
     websiteTicket() { return { ticket: 'fixture-short-lived-ticket' }; }
     suggestAnswer(body) { calls.push({ suggest: body }); return { answer: null, source: "none", needs_review: true }; }
@@ -102,8 +107,8 @@ function harness({ autofillId = null, autoCode = null, claimed = false, blocked 
     commands: { onCommand: { addListener() {} } }, scripting: {},
     action: { setBadgeText: async (value) => { calls.push({ badge: value }); }, setBadgeBackgroundColor: async (value) => { calls.push({ badgeColor: value }); } },
   };
-  const source = readFileSync(new URL('../src/background.js', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace(/^/, 'const { BridgeError, JobHuntBridge, autoApplyCodeFromUrl, autoApplyUrl, autofillIdFromUrl, Agent, TabDriver, endpoint, complete, canDraft, customAssist, formAgent, ruleAgent, TOOL_CATALOG, completeTools, candidateContext, modelBody, providerSupport } = fixtures;\n');
-  vm.runInNewContext(source, { chrome, setTimeout: (fn, ms) => timers.push({ fn, ms }), URL, URLSearchParams, Uint8Array, TextEncoder, btoa, crypto: webcrypto, Date, console, fixtures: { modelBody, formAgent, ruleAgent, TOOL_CATALOG, completeTools, endpoint, canDraft, candidateContext, providerSupport, customAssist: (config, input, profile) => customAssist(config, input, profile, async (config, messages) => { calls.push({ customRequest: { config, messages } }); return JSON.stringify({ reply: "Optional source is blank.", updates: [], done: true }); }), complete: async (config, messages) => { calls.push({ customRequest: { config, messages } }); return "Fixture draft"; }, BridgeError, JobHuntBridge, autoApplyUrl, autoApplyCodeFromUrl: () => autoCode, autofillIdFromUrl: () => autofillId, Agent: FakeAgent, TabDriver: class { constructor(tabId) { this.tabId = tabId; } } }, fetch: async (url, init) => {
+  const source = readFileSync(new URL('../src/background.js', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace(/^/, 'const { BridgeError, JobHuntBridge, autoApplyCodeFromUrl, autoApplyUrl, autofillIdFromUrl, Agent, TabDriver, endpoint, complete, canDraft, customAssist, formAgent, ruleAgent, TOOL_CATALOG, completeTools, candidateContext, modelBody, providerSupport, JOB_CARD_MESSAGES, jobCardHandlers, tailorPath, PAGE_TEXT_CHARS, customSubmitCheck, pageChanged, verifySubmitCheck } = fixtures;\n');
+  vm.runInNewContext(source, { chrome, setTimeout: (fn, ms) => timers.push({ fn, ms }), URL, URLSearchParams, Uint8Array, TextEncoder, btoa, crypto: webcrypto, Date, console, fixtures: { PAGE_TEXT_CHARS, pageChanged, verifySubmitCheck, customSubmitCheck: (config, input) => customSubmitCheck(config, input, async (config, messages) => { calls.push({ customRequest: { config, messages } }); return JSON.stringify(submitCheckAnswer); }), JOB_CARD_MESSAGES, jobCardHandlers, tailorPath, modelBody, formAgent, ruleAgent, TOOL_CATALOG, completeTools, endpoint, canDraft, candidateContext, providerSupport, customAssist: (config, input, profile) => customAssist(config, input, profile, async (config, messages) => { calls.push({ customRequest: { config, messages } }); return JSON.stringify({ reply: "Optional source is blank.", updates: [], done: true }); }), complete: async (config, messages) => { calls.push({ customRequest: { config, messages } }); return "Fixture draft"; }, BridgeError, JobHuntBridge, autoApplyUrl, autoApplyCodeFromUrl: () => autoCode, autofillIdFromUrl: () => autofillId, Agent: FakeAgent, TabDriver: class { constructor(tabId) { this.tabId = tabId; } } }, fetch: async (url, init) => {
     calls.push({ url, init });
     if (url.endsWith("platform.json")) return { ok: true, json: async () => ({ baseUrl: packagedOrigin }) };
     if (url.endsWith(".js")) return { ok: true, text: async () => `// ${url}` }; // the agent's page scripts
@@ -210,6 +215,44 @@ test('unconfirmed application errors stop tracked and untracked filling', async 
   assert.equal(result.ok, false);
   assert.equal(result.status, 409);
   assert.equal(h.session['tab:10'], undefined);
+});
+
+test('a remembered application ApplyShortly no longer has is forgotten, and the page is looked up instead', async () => {
+  const url = 'https://example.com/apply';
+  const remembered = () => ({ 'tab:10': { appId: 404, origin: 'https://example.com', tracked: true } });
+  const found = { id: 117, title: 'AI Engineer', status: 'saved' };
+
+  // Autofill: the stale id is dropped and the page's address finds the real application.
+  let h = harness({ missingApps: [404], lookupApp: found, sessionData: remembered() });
+  const started = await h.send({ type: 'start', tabId: 10, url, allowUntracked: false });
+  assert.equal(started.ok, true);
+  assert.equal(started.data.appId, 117);
+  assert.equal(JSON.stringify(h.session['tab:10']), JSON.stringify({ appId: 117, origin: 'https://example.com', tracked: true }));
+  assert.ok(h.calls.some((c) => c.lookup === url));
+
+  // Panel status: no "not found" error, the page's application is shown.
+  h = harness({ missingApps: [404], lookupApp: found, sessionData: remembered() });
+  const shown = await h.send({ type: 'status', tabId: 10, url });
+  assert.equal(shown.data.connected, true);
+  assert.equal(shown.data.app.id, 117);
+  assert.equal(h.session['tab:10'], undefined);
+
+  // Content context with the stale id: the page is registered again and remembered.
+  h = harness({ missingApps: [404], sessionData: remembered() });
+  const ctx = await h.send({ type: 'context', appId: 404 }, h.content);
+  assert.equal(ctx.ok, true);
+  assert.equal(ctx.data.app.id, 91);
+  assert.equal(h.session['tab:10'].appId, 91);
+
+  // Agent start with the stale id: looked up by address, never failing on the old id.
+  h = harness({ missingApps: [404], lookupApp: found, sessionData: remembered() });
+  assert.equal((await h.send({ type: 'agentStart', appId: 404 }, h.content)).ok, true);
+  assert.equal(h.agentInstances[0].appId, 117);
+
+  // An application that still exists is used as before, with no lookup.
+  h = harness({ lookupApp: found, sessionData: remembered() });
+  assert.equal((await h.send({ type: 'start', tabId: 10, url, allowUntracked: false })).data.appId, 404);
+  assert.equal(h.calls.some((c) => 'lookup' in c), false);
 });
 
 test('disconnect clears credentials when the server has already revoked the key', async () => {
@@ -522,7 +565,7 @@ test('a page opened by Apply in ApplyShortly auto applies only when Auto submit 
   // Default (Auto submit OFF): attended tab must not claim or auto-submit.
   const off = harness({ autofillId: 7, autoCode: 'fixture-one-time-apply-code', claimed: true });
   const offHello = await off.send({ type: 'hello', url: 'https://www.linkedin.com/jobs/view/9' }, off.content);
-  assert.equal(JSON.stringify(offHello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: false }));
+  assert.equal(JSON.stringify(offHello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: false, jobCheck: true }));
   assert.equal(off.calls.some((c) => c.claim), false);
 
   // Auto submit ON: attended tab claims the one-time code and auto-applies.
@@ -530,14 +573,14 @@ test('a page opened by Apply in ApplyShortly auto applies only when Auto submit 
   opened.local.autoApply = true;
   const hello = await opened.send({ type: 'hello', url: 'https://www.linkedin.com/jobs/view/9' }, opened.content);
   // Objects from the worker's own realm: compare their fields.
-  assert.equal(JSON.stringify(hello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: true }));
+  assert.equal(JSON.stringify(hello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: true, jobCheck: true }));
   assert.equal(JSON.stringify(opened.calls.find((c) => c.claim)?.claim), JSON.stringify({ id: 7, code: 'fixture-one-time-apply-code' }));
 
   // Autopilot window: claims the one-time code even when the popup Auto submit toggle is OFF.
   const autopilot = harness({ autofillId: 7, autoCode: 'fixture-one-time-apply-code', claimed: true });
   autopilot.session.autopilotWindow = { windowId: 50, tabId: 10, applicationId: 7, openedAt: Date.now() };
   const apHello = await autopilot.send({ type: 'hello', url: 'https://acme.wd5.myworkdayjobs.com/job' }, autopilot.content);
-  assert.equal(JSON.stringify(apHello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: true, unattended: true }));
+  assert.equal(JSON.stringify(apHello.data), JSON.stringify({ appId: 7, mode: 'fill', autoSubmit: true, unattended: true, jobCheck: false }));
 
   // Already claimed (a reload), or forged: fill only.
   const reloaded = harness({ autofillId: 7, autoCode: 'fixture-one-time-apply-code', claimed: false });
@@ -953,6 +996,22 @@ test('status reports profile readiness and openProfile opens /profile?from=exten
   assert.ok(h.calls.some((c) => typeof c.url === 'string' && c.url.endsWith('/profile?from=extension')));
 });
 
+test('openSubmissionCheck opens the run to verify, else Applications → In progress', async () => {
+  const h = harness();
+  const opened = (url) => h.calls.some((c) => typeof c.url === 'string' && c.url.endsWith(url));
+  assert.equal((await h.send({ type: 'openSubmissionCheck', runId: 42, path: '/billing' }, h.content)).ok, true);
+  assert.ok(opened('/applications/runs/42'));
+  assert.equal((await h.send({ type: 'openSubmissionCheck', runId: '42/../../billing' }, h.content)).ok, true);
+  assert.equal((await h.send({ type: 'openSubmissionCheck' }, h.content)).ok, true);
+  assert.ok(opened('/applications?tab=in-progress'));
+  assert.ok(!opened('/billing'));
+  // The website handoff carries the run page too.
+  h.local.connectionType = 'automatic';
+  await h.send({ type: 'openSubmissionCheck', runId: 7 }, h.content);
+  const tab = h.calls.findLast((call) => call.url?.includes('/extension-session#'));
+  assert.equal(new URLSearchParams(new URL(tab.url).hash.slice(1)).get('next'), '/applications/runs/7');
+});
+
 test('floating button is on by default, and hides on sites the user hid it on', async () => {
   const h = harness();
   const site = { ...h.content, url: 'https://www.acme.example/careers/1', tab: { id: 21, url: 'https://www.acme.example/careers/1' } };
@@ -1057,4 +1116,125 @@ test('an application\'s own resume and cover letter files are uploaded before th
   // The document cannot be fetched: fall back to the text rather than upload nothing.
   const failing = onApp(harness({ profileFiles, appFiles: { cover_letter: 'Dear team', cover_letter_url: '/api/extension/applications/7/missing' } }));
   assert.equal((await failing.send({ type: 'coverLetter', appId: 7 }, failing.content)).data.name, 'Fixture_Cover_Letter.txt');
+});
+
+test('a run the previous service worker was driving is reported as interrupted, once', async () => {
+  const lost = { appId: 5, session: 's'.repeat(20), url: 'https://jobs.example.test/apply', worker: 'an-earlier-worker' };
+  const { calls, session } = harness({ sessionData: { 'agentRun:10': lost, 'agentRun:11': { appId: null, worker: 'an-earlier-worker' } } });
+  for (let i = 0; i < 20 && 'agentRun:10' in session; i++) await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  const reports = calls.filter((c) => c.report).map((c) => c.report);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].event, 'stopped');
+  assert.equal(reports[0].failure_code, 'worker_restarted');
+  assert.equal(reports[0].session_id, lost.session);
+  assert.equal(reports[0].application_id, 5);
+  assert.equal('agentRun:10' in session || 'agentRun:11' in session, false);
+});
+
+test('nothing from a page is sent until the data notice is agreed; account settings still work', async () => {
+  const h = harness({ dataNotice: false });
+  const blocked = await h.send({ type: 'agentStart', appId: null }, h.content);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, 428);
+  assert.equal(blocked.code, 'data_notice');
+  assert.equal(h.agentInstances.length, 0);
+  assert.equal(h.local.token, 'fixture-bearer'); // not treated as a sign-out
+
+  // The popup's status still shows the account, without looking the page up.
+  const status = (await h.send({ type: 'status', tabId: 10, url: 'https://example.com/apply' })).data;
+  assert.equal(status.connected, true);
+  assert.equal(status.dataNotice, false);
+  assert.equal(status.app, null);
+  assert.equal((await h.send({ type: 'aiSettings' })).ok, true);
+
+  // Web pages cannot agree for the user; the settings page can.
+  assert.equal((await h.send({ type: 'agreeDataNotice' }, h.content)).ok, false);
+  assert.deepEqual(JSON.parse(JSON.stringify((await h.send({ type: 'dataNotice' })).data)), { agreed: false, version: '2026-12-13' });
+  assert.equal((await h.send({ type: 'agreeDataNotice' })).ok, true);
+  assert.equal(h.local.dataNotice.version, '2026-12-13');
+  assert.equal((await h.send({ type: 'dataNotice' })).data.agreed, true);
+  assert.equal((await h.send({ type: 'agentStart', appId: null }, h.content)).ok, true);
+});
+
+test('a new sign-in opens the settings page while the data notice is not agreed', async () => {
+  const h = harness({ dataNotice: false });
+  await h.send({ type: 'disconnect' });
+  await h.setLocal({ token: 'fixture-new-bearer' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.calls.filter((c) => c === 'openOptions').length, 1);
+
+  const agreed = harness();
+  await agreed.send({ type: 'disconnect' });
+  await agreed.setLocal({ token: 'fixture-new-bearer' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(agreed.calls.filter((c) => c === 'openOptions').length, 0);
+});
+
+test('the sidebar reads and writes only its own settings, each checked, and never sees the token', async () => {
+  const h = harness();
+  const r = await h.send({ type: 'panelPrefs', set: { autoApply: true, extensionEngine: 'ai_led', token: 'stolen', baseUrl: 'https://evil.example', edgePos: { top: 'a' }, fillOptional: 'yes' } }, h.content);
+  assert.equal(r.ok, true);
+  assert.equal(h.local.autoApply, true);
+  assert.equal(h.local.extensionEngine, 'ai_led');
+  assert.notEqual(h.local.token, 'stolen');
+  assert.notEqual(h.local.baseUrl, 'https://evil.example');
+  assert.equal(h.local.fillOptional === 'yes', false);
+  assert.equal(h.local.edgePos, undefined);
+  assert.equal(r.data.autoApply, true);
+  assert.equal(r.data.extensionEngine, 'ai_led');
+  assert.equal(JSON.stringify(r).includes('fixture-bearer'), false);
+});
+
+
+// Added 2026-12-13: the AI submit check after an attempt the page didn't confirm.
+const FORM_TEXT = 'Full name\nAbout you\nSubmit application';
+const THANKS = 'Thank you — our talent team will review your application.';
+async function attempted(h) {
+  h.session['tab:10'] = { appId: 21, origin: 'https://example.com', tracked: true };
+  await h.send({ type: 'report', event: { application_id: 21, event: 'submission_attempted' }, beforeText: FORM_TEXT }, h.content);
+}
+
+test('the AI submit check reads the page once, for the AI engines, and only confirms new words', async () => {
+  const h = harness({ engine: 'ai_led', submitCheckAnswer: { verdict: 'submitted', evidence: THANKS } });
+  await attempted(h);
+  assert.equal(h.session['tab:10'].attemptText, FORM_TEXT);
+  const res = await h.send({ type: 'submitCheck', afterText: `${FORM_TEXT}\n${THANKS}` }, h.content);
+  assert.deepEqual(res.data, { confirmed: true, verdict: 'submitted', evidence: THANKS });
+  const [{ submitCheck: body }] = h.calls.filter((c) => c.submitCheck);
+  assert.equal(body.application_id, 21);
+  assert.equal(body.before_text, FORM_TEXT);
+  assert.equal((await h.send({ type: 'submitCheck', afterText: `${FORM_TEXT}\n${THANKS}` }, h.content)).data, null);
+  assert.equal(h.calls.filter((c) => c.submitCheck).length, 1);
+});
+
+test('the AI submit check never runs for the Rule based engine, without an attempt, or on an unchanged page', async () => {
+  const rules = harness({ engine: 'rules_led', submitCheckAnswer: { verdict: 'submitted', evidence: THANKS } });
+  rules.local.extensionEngine = 'rules_led';
+  await attempted(rules);
+  assert.equal((await rules.send({ type: 'submitCheck', afterText: `${FORM_TEXT}\n${THANKS}` }, rules.content)).data, null);
+  const ai = harness({ engine: 'ai_led', submitCheckAnswer: { verdict: 'submitted', evidence: THANKS } });
+  ai.session['tab:10'] = { appId: 21, origin: 'https://example.com', tracked: true };
+  assert.equal((await ai.send({ type: 'submitCheck', afterText: THANKS }, ai.content)).data, null);
+  await attempted(ai);
+  assert.equal((await ai.send({ type: 'submitCheck', afterText: FORM_TEXT }, ai.content)).data, null);
+  assert.equal([...rules.calls, ...ai.calls].some((c) => c.submitCheck || c.customRequest), false);
+});
+
+test('a platform answer whose quote is not new on the page does not confirm', async () => {
+  const h = harness({ engine: 'ai_led', submitCheckAnswer: { verdict: 'submitted', evidence: 'We received your application' } });
+  await attempted(h);
+  const res = await h.send({ type: 'submitCheck', afterText: `${FORM_TEXT}\n${THANKS}` }, h.content);
+  assert.equal(res.data.confirmed, false);
+});
+
+test('with the user\'s own AI provider the check runs on it, text only', async () => {
+  const h = harness({ engine: 'ai_led', submitCheckAnswer: { verdict: 'submitted', evidence: THANKS } });
+  h.local.customAI = { enabled: true, baseUrl: 'https://api.openai.com/v1', model: 'gpt-x', apiKey: 'k', supportsTools: true };
+  await attempted(h);
+  const res = await h.send({ type: 'submitCheck', afterText: `${FORM_TEXT}\n${THANKS}` }, h.content);
+  assert.equal(res.data.confirmed, true);
+  assert.equal(h.calls.some((c) => c.submitCheck), false);
+  const [{ customRequest }] = h.calls.filter((c) => c.customRequest);
+  assert.match(customRequest.messages[1].content, /talent team/);
 });

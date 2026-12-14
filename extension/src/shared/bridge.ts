@@ -81,13 +81,19 @@ export function errorMessage(body: { detail?: unknown } | null | undefined, stat
 export const REQUEST_TIMEOUT_MS = 30000;
 export const AGENT_TIMEOUT_MS = 90000;
 
+/** Event fields a platform may not know yet; dropped on its 422. */
+const OPTIONAL_EVENT_FIELDS = ["save_answers", "runtime_version", "session_id"] as const;
+
 export class BridgeError extends Error {
   status: number;
   code?: string;
-  constructor(status: number, message: string, code?: string) {
+  /** With `submission_unconfirmed`: the run whose outcome the user should verify. */
+  runId?: number;
+  constructor(status: number, message: string, code?: string, runId?: number) {
     super(message);
     this.status = status;
     if (code) this.code = code;
+    if (runId) this.runId = runId;
   }
 }
 
@@ -147,6 +153,7 @@ export class JobHuntBridge {
           res.status,
           errorMessage(body, res.statusText),
           typeof body?.code === "string" ? body.code : undefined,
+          Number.isInteger(body?.run_id) && body.run_id > 0 ? body.run_id : undefined,
         );
       }
       return res.status === 204 ? (null as T) : res.json();
@@ -196,7 +203,7 @@ export class JobHuntBridge {
     return this.request("/api/extension/profile");
   }
 
-  private async fetchFile(url: string, fallbackName: string): Promise<ResumeFile | null> {
+  async fetchFile(url: string, fallbackName: string): Promise<ResumeFile | null> {
     const res = await fetch(`${this.baseUrl}${url}`, {
       headers: { Authorization: `Bearer ${this.token}` },
     }).catch(() => null);
@@ -280,8 +287,55 @@ export class JobHuntBridge {
     return this.request(`/api/extension/agent/capabilities?${query}`);
   }
 
-  agentModel(body: any): Promise<any> {
-    return this.request("/api/extension/agent/model", { method: "POST", body: JSON.stringify(body), timeout: AGENT_TIMEOUT_MS });
+  async agentModel(body: any): Promise<any> {
+    void flushDiagnostics(this);
+    const send = (b: any) => this.request("/api/extension/agent/model", { method: "POST", body: JSON.stringify(b), timeout: AGENT_TIMEOUT_MS });
+    try {
+      try {
+        return await send(body);
+      } catch (error: any) {
+        // An older platform rejects the newer `diagnostic` field (extra="forbid"): retry once
+        // without it so version skew never blocks a run.
+        if (error.status !== 422 || !/diagnostic/.test(error.message) || body?.diagnostic === undefined) throw error;
+        const { diagnostic: _skipped, ...legacy } = body;
+        body = legacy;
+        return await send(body);
+      }
+    } catch (error: any) {
+      // A turn the platform never answered leaves no record there: keep it for the failure list.
+      // Provider errors (502/504) and rejections are recorded by the platform itself.
+      if (!error.status) {
+        void queueDiagnostic(this, {
+          session_key: `agent:model:${body.session_id}`,
+          application_id: body.application_id ?? null,
+          runtime: "extension",
+          status: "interrupted",
+          page_url: body.diagnostic?.page_url || "",
+          failure_code: "network_error",
+          stage: "transport",
+          version: globalThis.chrome?.runtime?.getManifest?.().version,
+          events: [
+            {
+              id: crypto.randomUUID(),
+              sequence: 0,
+              kind: "error",
+              data: { code: "network_error", http_status: 0, message: String(error.message || "").slice(0, 500) },
+            },
+          ],
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** A submit attempt the page didn't confirm: one AI read of the page before and after the click. */
+  submitCheck(body: { application_id: number | null; url: string; before_text: string; after_text: string; screenshot?: string }): Promise<{ confirmed: boolean; verdict: string; evidence: string }> {
+    return this.request("/api/extension/agent/submit-check", { method: "POST", body: JSON.stringify(body), timeout: AGENT_TIMEOUT_MS });
+  }
+
+  /** Whether the form on the user's page is a job application (the Apply button's check). */
+  formCheck(body: { url: string; title: string; heading: string; submit_text: string; fields: Array<{ kind: string; label: string }> }): Promise<{ verdict: "application" | "not_application" | "unclear"; reason: string }> {
+    return this.request("/api/extension/form-check", { method: "POST", body: JSON.stringify(body) });
   }
 
   diagnostic(body: any): Promise<any> {
@@ -341,8 +395,12 @@ export class JobHuntBridge {
     try {
       return await send(event);
     } catch (error: any) {
-      if (error.status !== 422 || !/save_answers/.test(error.message) || !("save_answers" in (event as any))) throw error;
-      const { save_answers: _skipped, ...legacy } = event as any;
+      // An older platform rejects newer optional fields (extra="forbid"): send the event once
+      // more without them so version skew never loses an outcome.
+      const present = OPTIONAL_EVENT_FIELDS.filter((k) => k in (event as any));
+      if (error.status !== 422 || !present.some((k) => new RegExp(k).test(String(error.message)))) throw error;
+      const legacy: any = { ...event };
+      for (const k of present) delete legacy[k];
       return await send(legacy);
     }
   }

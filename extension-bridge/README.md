@@ -80,6 +80,11 @@ context.
    | `submitted` | Run → `submitted`. The application moves to `submitted` (`applied_via = extension`, event source `user`) if it was saved / queued / filling / ready_for_review. |
    | `failed` | Run → `failed` |
 
+   Until the user resolves a Needs verification run, the application endpoints, `/events` and the
+   agent calls answer **409** `{detail, code: "submission_unconfirmed", run_id}`. The panel shows
+   **Verify on ApplyShortly**, which opens `/applications/runs/{run_id}` (or Applications → In
+   progress when `run_id` is null). `BridgeError` carries it as `runId`.
+
 Personal data travels between your browser and the configured ApplyShortly server; generated drafts also send relevant profile/job text to the selected AI provider. The API doesn't log request
 bodies.
 
@@ -94,6 +99,25 @@ bearer-only and tenant-scoped like the rest of `/api/extension/*`.
 
 Nothing is stored. The extension writes accepted values into the page form; the user reviews
 them and submits on the employer's site.
+
+## Job card (match score and tailoring)
+
+The in-page sidebar's match score and its Tailor tab for the job posting the user is viewing. Bearer-only, tenant-scoped.
+
+| Route | Purpose |
+|---|---|
+| `POST /jobs/check` | `{url, title, company, location, description (≤12,000), application_id?}` → `ExtensionJobMatch`. Stores the Job (never an application, never a page fetch) and gives the keyword/embedding score; `llm` says whether the AI score is `available` now. 422 for a thin page or generic title; 429 past 30 a minute or 200 new jobs a day. |
+| `POST /form-check` | `{url (no query), title, heading, submit_text, fields: [{kind, label}]}` (labels only, never values) → `{verdict: application \| not_application \| unclear, reason}`. The Apply button's check: one fast AI call, free; the extension hides the button only on `not_application`. 503 when the AI is unavailable (ask again later); 429 past 60 an hour. |
+| `GET /jobs/{id}` | The same card again. |
+| `POST /jobs/{id}/score` | The AI score now (free, within the plan's daily limit; once per job every 90 s). |
+| `POST /jobs/{id}/application` | Saves the job in Applications (`saved`), or reuses its application. |
+| `GET /applications/{id}/tailor` | Tailoring state. |
+| `POST /applications/{id}/tailor/summary`, `/cover-letter`, `/resume` | Writes it for this job; AI credits (402 `insufficient_credits` / `plan_limit`, 503 AI unavailable). |
+| `POST` / `DELETE /applications/{id}/tailor/resume/approve` | Use the tailored resume for this application's uploads, or go back to the profile resume. |
+| `GET /applications/{id}/tailor/resume/file?format=pdf\|docx`, `/tailor/cover-letter/file?format=…` | The file. |
+
+The extension (`src/job-card-service.ts`, `src/shared/ui/job-card.ts`) sends only pages that read
+as one posting, with the sender tab's own URL, and lets a tab act only on the job it last checked.
 
 ## Account and drafting mode
 

@@ -7,10 +7,13 @@ import { formAgent } from "./agent-based/form-agent.js";
 import { ruleAgent } from "./rule-based/rule-agent.js";
 import { TOOL_CATALOG } from "./agent-based/tools.js";
 import { modelBody } from "./shared/model-turn.js";
+import { PAGE_TEXT_CHARS, customSubmitCheck, pageChanged, verifySubmitCheck } from "./shared/submit-check.js";
+import { customFormCheck, formCheckInput, formCheckVerdict } from "./shared/form-check.js";
 import { Agent } from "./page-control/loop.js";
 import { TabDriver } from "./page-control/cdp.js";
 import { BridgeError, JobHuntBridge, autoApplyCodeFromUrl, autoApplyUrl, autofillIdFromUrl } from "./shared/bridge.js";
 import type { ExtensionEngine, ExtensionSettings } from "./shared/types.js";
+import { JOB_CARD_MESSAGES, jobCardHandlers, tailorPath } from "./job-card-service.js";
 
 // The panel's switches ("Fill optional fields", "Auto-draft open-ended answers", "Auto apply") can change while an agent runs: the planner reads them every turn.
 const liveSwitches: Record<"fillOptional" | "aiDrafts" | "autoApply", boolean | null> = { fillOptional: null, aiDrafts: null, autoApply: null };
@@ -23,8 +26,14 @@ try {
     for (const key of (["fillOptional", "aiDrafts", "autoApply"] as const)) {
       if (key in changes) liveSwitches[key] = key === "autoApply" ? changes[key].newValue === true : changes[key].newValue !== false;
     }
-    if ("autoShowLauncher" in changes || "launcherHiddenSites" in changes || "autoApply" in changes) {
-      const launcherChanged = "autoShowLauncher" in changes || "launcherHiddenSites" in changes;
+    // The sidebar's settings and chips, open in other tabs: they fetch the new values (panelPrefs).
+    if (PANEL_PREF_KEYS.some((key) => key in changes) || "theme" in changes) {
+      chrome.tabs?.query?.({ url: ["http://*/*", "https://*/*"] }, (tabs) => {
+        for (const tab of tabs ?? []) if (tab.id != null) void chrome.tabs.sendMessage(tab.id, { type: "prefsChanged" }).catch(() => {});
+      });
+    }
+    if ("autoShowLauncher" in changes || "launcherHiddenSites" in changes || "autoApply" in changes || "autoCheckJobs" in changes) {
+      const launcherChanged = "autoShowLauncher" in changes || "launcherHiddenSites" in changes || "autoCheckJobs" in changes;
       const autoApplyChanged = "autoApply" in changes;
       const autoApplyVal = autoApplyChanged ? changes.autoApply.newValue === true : undefined;
       void settings().then((s) => {
@@ -33,6 +42,7 @@ try {
             if (tab.id == null) continue;
             const patch: Record<string, boolean> = {};
             if (launcherChanged) patch.autoShowLauncher = launcherOn(s, tab.url ?? "");
+            if (launcherChanged) patch.jobCheck = jobCheckOn(s, tab.url ?? "");
             if (autoApplyChanged) patch.autoApply = autoApplyVal as boolean;
             void chrome.tabs.sendMessage(tab.id, { type: "settingsChanged", ...patch }).catch(() => {});
           }
@@ -42,14 +52,62 @@ try {
   });
 } catch { /* no storage events: the value at the start of the run stands */ }
 
+/**
+ * The settings the in-page sidebar shows and changes (its ⚙ view, its chips and the edge tab's height).
+ * Pages can't read extension storage (TRUSTED_CONTEXTS), so the sidebar reads and writes them here, each checked.
+ */
+const PANEL_PREF_KEYS = ["autoApply", "aiDrafts", "fillOptional", "autoShowLauncher", "autoCheckJobs", "extensionEngine", "edgePos"];
+const PANEL_PREF_VALID: Record<string, (v: any) => boolean> = {
+  autoApply: (v) => typeof v === "boolean", aiDrafts: (v) => typeof v === "boolean", fillOptional: (v) => typeof v === "boolean",
+  autoShowLauncher: (v) => typeof v === "boolean", autoCheckJobs: (v) => typeof v === "boolean",
+  extensionEngine: (v) => v === "auto" || v === "ai_led" || v === "rules_led",
+  edgePos: (v) => Boolean(v) && typeof v === "object" && Number.isFinite(v.top) && Object.keys(v).length === 1,
+};
+async function panelPrefs(set: any) {
+  if (set && typeof set === "object") {
+    const patch = Object.fromEntries(Object.entries(set).filter(([k, v]) => PANEL_PREF_VALID[k]?.(v)));
+    if (Object.keys(patch).length) await chrome.storage.local.set(patch);
+  }
+  const s = await settings();
+  const saved = await chrome.storage.local.get(["edgePos", "theme"]);
+  return {
+    autoApply: s.autoApply === true, aiDrafts: s.aiDrafts !== false, fillOptional: s.fillOptional !== false,
+    autoShowLauncher: s.autoShowLauncher !== false, autoCheckJobs: s.autoCheckJobs !== false,
+    extensionEngine: normalizeEngine(s.extensionEngine), edgePos: saved.edgePos ?? null, theme: saved.theme ?? null,
+  };
+}
+
+/** What the sidebar needs to know about the account and this page (the toolbar popup's old header and card). */
+async function panelStatus(tabId: number, url: string) {
+  const s: any = await status(tabId, url);
+  let shortcut = null;
+  try { shortcut = (await chrome.commands.getAll()).find((c) => c.name === "autofill")?.shortcut || null; } catch { /* none */ }
+  if (!s.configured || !s.connected) return { configured: s.configured, connected: Boolean(s.connected), error: s.error ?? null, status: s.status ?? null, shortcut };
+  let provider = "ApplyShortly AI";
+  if (s.customAI) {
+    let host = "";
+    try { host = new URL(s.customAI.baseUrl).hostname.replace(/^(api|generativelanguage)\./, ""); } catch { /* keep empty */ }
+    provider = `${s.customAI.model || "Custom"}${host ? ` (${host})` : ""}`;
+  }
+  return {
+    configured: true, connected: true, name: s.name ?? null, credits: s.credits ?? null, provider, personalKey: s.ai?.mode === "personal",
+    dataNotice: s.dataNotice !== false, hasProfile: s.hasProfile !== false, resumeReady: s.resumeReady !== false, contactReady: s.contactReady !== false,
+    app: s.app ? { id: s.app.id, title: s.app.title ?? null, company_name: s.app.company_name ?? null, status: s.app.status ?? null } : null,
+    shortcut,
+  };
+}
+
 const normalizeEngine = (value: unknown): ExtensionEngine => (value === "rules_led" || value === "ai_led" || value === "auto" ? value : "auto");
-const DEFAULT_SETTINGS: ExtensionSettings = { baseUrl: "http://localhost:3000", token: "", aiDrafts: true, autoApply: false, autoShowLauncher: true, autopilotWindows: true, extensionEngine: "auto", agentVision: true, fillOptional: true, saveLearnedAnswers: true };
+const DEFAULT_SETTINGS: ExtensionSettings = { baseUrl: "http://localhost:3000", token: "", aiDrafts: true, autoApply: false, autoShowLauncher: true, autoCheckJobs: true, autopilotWindows: true, extensionEngine: "auto", agentVision: true, fillOptional: true, saveLearnedAnswers: true };
 const PROFILE_TTL_MS = 60_000;
 // The floating "Start applying" button is on unless the user turned it off, and never on a site they hid it on.
 const launcherSite = (url: string) => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } };
 const hiddenSites = (s: ExtensionSettings): string[] => (Array.isArray(s.launcherHiddenSites) ? s.launcherHiddenSites.filter((x) => typeof x === "string") : []);
 const launcherOn = (s: ExtensionSettings, url: string) => s.autoShowLauncher !== false && !hiddenSites(s).includes(launcherSite(url));
-const CONTENT_SCRIPTS = ["src/page-control/phone.js", "src/rule-based/profile-answer.js", "src/rule-based/answers.js", "src/page-control/dom.js", "src/shared/ui/panel-model.js", "src/shared/ui/panel-view.js", "src/shared/ui/content.js"];
+// The job card checks job postings the user opens unless they turned it off, and never on a hidden site.
+const jobCheckOn = (s: ExtensionSettings, url: string) => s.autoCheckJobs !== false && !hiddenSites(s).includes(launcherSite(url));
+const CONTENT_SCRIPTS_JOB_CARD = "src/shared/ui/job-card.js";
+const CONTENT_SCRIPTS = ["src/page-control/phone.js", "src/rule-based/profile-answer.js", "src/rule-based/answers.js", "src/page-control/dom.js", "src/shared/ui/panel-model.js", CONTENT_SCRIPTS_JOB_CARD, "src/shared/ui/panel-view.js", "src/shared/ui/content.js"];
 // Injected by the agent into every frame's isolated world, in this order.
 const AGENT_PAGE_SCRIPTS = ["src/page-control/phone.js", "src/page-control/dom.js", "src/page-control/page.js"];
 
@@ -77,7 +135,7 @@ async function platformOrigin() {
 
 async function settings(): Promise<ExtensionSettings> {
   await storageReady;
-  const stored = await chrome.storage.local.get(["baseUrl", "token", "aiDrafts", "autopilotWindows", "connectionType", "extensionEngine", "agentVision", "fillOptional", "saveLearnedAnswers", "autoApply", "autoShowLauncher", "launcherHiddenSites", "disableCreditFallback"]);
+  const stored = await chrome.storage.local.get(["baseUrl", "token", "aiDrafts", "autopilotWindows", "connectionType", "extensionEngine", "agentVision", "fillOptional", "saveLearnedAnswers", "autoApply", "autoShowLauncher", "launcherHiddenSites", "autoCheckJobs", "disableCreditFallback"]);
   const baseUrl = await platformOrigin();
   // Credentials for another deployment must never be sent to the packaged origin.
   if (stored.baseUrl && stored.baseUrl !== baseUrl) {
@@ -100,9 +158,23 @@ async function getCustomAI() {
   return custom;
 }
 
-async function bridge() {
+// The data notice on the settings page (src/ui/options.html#dataNotice): until the user agrees on
+// this device, nothing from a page is read for or sent to ApplyShortly or an AI provider. Change the
+// version when what the extension sends changes, so everyone sees the new notice once.
+const DATA_NOTICE_VERSION = "2026-12-13";
+async function dataNoticeAgreed() {
+  await storageReady;
+  return (await chrome.storage.local.get("dataNotice")).dataNotice?.version === DATA_NOTICE_VERSION;
+}
+
+/** The platform client. "account" calls (connection, AI settings, sign-out) carry nothing from a
+ * page, so they work before the data notice is agreed; everything else waits for it. */
+async function bridge(purpose: "page" | "account" = "page") {
   const s = await settings();
   if (!s.token) throw new BridgeError(401, "Sign in with ApplyShortly in the extension settings.");
+  if (purpose === "page" && !(await dataNoticeAgreed())) {
+    throw new BridgeError(428, "Open the extension settings and agree to how ApplyShortly uses page data first.", "data_notice");
+  }
   return new JobHuntBridge(s.baseUrl, s.token);
 }
 
@@ -178,6 +250,22 @@ async function clearTab(tabId) {
 
 chrome.tabs.onRemoved.addListener((tabId) => void clearTab(tabId));
 
+/**
+ * The application a tab remembered (or a link named), or null when ApplyShortly no longer has it for
+ * this account: deleted, or remembered while connected to another server or account. The tab then
+ * forgets it, so the page's address is looked up instead of failing on every try. Any other error
+ * (a blocked attempt, offline) still stops.
+ */
+async function knownApplication(b, tabId, appId) {
+  try {
+    return await b.application(appId);
+  } catch (err: any) {
+    if (err?.status !== 404) throw err;
+    if (tabId != null) await clearTab(tabId);
+    return null;
+  }
+}
+
 // ApplyShortly's own sites are never an employer's form, whichever deployment this build pairs with.
 const APPLYSHORTLY_HOST = /(^|\.)applyshortly\.com$/i;
 // Webmail, chat, and productivity apps never host employer job application forms (docs.google.com is
@@ -201,7 +289,7 @@ async function hello(tabId, url, reloaded = false) {
       // A manual page reload resets the form's fields, so stop the stale agent run
       // instead of replaying its old progress and chat prompt over a blank page.
       agent.notify = async () => {};
-      agent.stop("The page was reloaded.");
+      agent.stop("The page was reloaded.", "page_reloaded");
       setAttentionBadge(tabId, false);
       void chrome.storage.session.remove(`agentState:${tabId}`).catch(() => {});
       void Promise.resolve(agent.runPromise).finally(() => {
@@ -243,7 +331,8 @@ async function start(tabId, url, allowUntracked, autoSubmit = false) {
   const origin = new URL(url).origin;
   const current = await getTab(tabId);
   const existing = autofillIdFromUrl(url) ?? (current?.origin === origin ? current.appId : null);
-  const app = existing !== null ? await (await bridge()).application(existing) : await (await bridge()).lookup(url);
+  const b = await bridge();
+  const app = (existing !== null ? await knownApplication(b, tabId, existing) : null) ?? await b.lookup(url);
   if (!app && !allowUntracked) return { found: false };
   const appId = app?.id ?? null;
   await setTab(tabId, { appId, origin, tracked: appId !== null });
@@ -265,14 +354,14 @@ async function context(appId, tabId, url, page) {
   const b = await bridge();
   const [p, found, s] = await Promise.all([
     profile(),
-    appId !== null ? b.application(appId) : Promise.resolve(null),
+    appId !== null ? knownApplication(b, tabId, appId) : Promise.resolve(null),
     settings(),
   ]);
   // Local fixture forms are not public job postings and cannot be registered by the platform.
   // Keep them untracked, while retaining normal registration for real application pages.
   const localFixture = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
   const app = found ?? (localFixture ? null : await b.trackApplication({ url: url.split("#")[0], title: clip(page?.title, 300), company: clip(page?.company, 200) }));
-  if (tabId !== undefined && appId === null && app) {
+  if (tabId !== undefined && !found && app) {
     await setTab(tabId, { appId: app.id, origin: new URL(url).origin, tracked: true });
   }
   // No AI drafting in Autopilot's window: nobody is there to check what it writes.
@@ -293,16 +382,18 @@ async function status(tabId?: number, url?: string) {
   const s = await settings();
   if (!s.token) return { configured: false, baseUrl: s.baseUrl };
   try {
-    const b = await bridge();
+    const b = await bridge("account");
     const account = await b.account();
+    const dataNotice = await dataNoticeAgreed();
     const tab = tabId !== undefined ? await getTab(tabId) : null;
     const fromUrl = url ? autofillIdFromUrl(url) : null;
     const appId = fromUrl ?? (tab && url && tab.origin === new URL(url).origin ? tab.appId : null);
-    let app = appId != null ? await b.application(appId) : null;
-    if (!app && url && /^https?:/.test(url)) app = await b.lookup(url);
+    // The page's address is looked up only once the data notice is agreed.
+    let app = appId != null && dataNotice ? await knownApplication(b, tabId, appId) : null;
+    if (!app && dataNotice && url && /^https?:/.test(url)) app = await b.lookup(url);
     const custom = await getCustomAI();
     const customAI = custom?.enabled ? { model: custom.model, baseUrl: custom.baseUrl } : null;
-    return { connectionType: s.connectionType ?? "manual", extensionEngine: s.extensionEngine, customAI, configured: true, connected: true, baseUrl: s.baseUrl, name: account.name ?? account.email, email: account.email, credits: account.credits, plan: account.plan, billingEnabled: account.billing_enabled, ai: account.ai, hasProfile: account.has_profile, contactReady: account.contact_ready, resumeReady: account.resume_ready, tab, app, aiDrafts: s.aiDrafts };
+    return { connectionType: s.connectionType ?? "manual", extensionEngine: s.extensionEngine, customAI, configured: true, connected: true, baseUrl: s.baseUrl, name: account.name ?? account.email, email: account.email, credits: account.credits, plan: account.plan, billingEnabled: account.billing_enabled, ai: account.ai, hasProfile: account.has_profile, contactReady: account.contact_ready, resumeReady: account.resume_ready, tab, app, aiDrafts: s.aiDrafts, dataNotice };
   } catch (err: any) {
     if (err?.status === 401) await clearConnection();
     return { configured: true, connected: false, baseUrl: s.baseUrl, error: err?.message, status: err?.status };
@@ -431,7 +522,7 @@ async function performBrowserSignIn(rawOrigin, interactive) {
 async function websiteSession(signedIn) {
   if ((await settings()).token) {
     try {
-      await (await bridge()).account();
+      await (await bridge("account")).account();
       return { connected: true }; // Still valid; manual keys stay independent of the website.
     } catch (error: any) {
       if (error?.status !== 401) throw error;
@@ -444,9 +535,13 @@ async function websiteSession(signedIn) {
 
 // Fixed destinations, plus the Applications add-job form prefilled with an http(s) job URL.
 function isWebsitePath(path) {
-  if (["/dashboard", "/applications", "/profile", "/profile?from=extension", "/settings", "/settings#extension-ai"].includes(path)) return true;
+  if (["/dashboard", "/applications", "/applications?tab=in-progress", "/profile", "/profile?from=extension", "/settings", "/settings#extension-ai"].includes(path)) return true;
+  if (path === "/billing") return true;
+  if (typeof path === "string" && /^\/applications\/runs\/[1-9]\d{0,11}$/.test(path)) return true; // a run to verify
   if (typeof path !== "string" || !path.startsWith("/applications?")) return false;
   const q = new URLSearchParams(path.slice("/applications?".length));
+  // The job card's "Edit on website": one application's Tailor tab.
+  if (/^[1-9]\d{0,11}$/.test(q.get("open") ?? "") && path === tailorPath(Number(q.get("open")))) return true;
   if ([...q.keys()].some((k) => k !== "add" && k !== "url") || q.get("add") !== "1") return false;
   try { return /^https?:$/.test(new URL(q.get("url")).protocol); } catch { return false; }
 }
@@ -458,7 +553,7 @@ async function openWebsite(path = "/dashboard") {
     await chrome.tabs.create({ url: `${s.baseUrl}${path}` });
     return true;
   }
-  const { ticket } = await (await bridge()).websiteTicket();
+  const { ticket } = await (await bridge("account")).websiteTicket();
   await chrome.tabs.create({ url: `${s.baseUrl}/extension-session#${new URLSearchParams({ ticket, next: path })}` });
   return true;
 }
@@ -503,6 +598,14 @@ async function autopilotPoll() {
   } finally {
     autopilotPolling = false;
   }
+}
+
+/** The visible part of a tab, as base64 JPEG, when it is the active tab of its window. */
+async function captureTabJpeg(tab: any): Promise<string | undefined> {
+  if (!tab?.active || tab.windowId === undefined) return undefined;
+  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 70 });
+  const data = typeof dataUrl === "string" ? dataUrl.split(",", 2)[1] : "";
+  return data || undefined;
 }
 
 /** Closes the window once its close time has passed; a window nothing finished is flagged and left to the user. */
@@ -624,9 +727,9 @@ function agentFiles(p: any, app: any) {
   };
 }
 
-async function agentReport(appId: any, event: string, res: any, url: any, tabId: any = null) {
+async function agentReport(appId: any, event: string, res: any, url: any, tabId: any = null, session: string | null = null) {
   if (appId == null) return;
-  const body: any = { application_id: appId, event, url: url?.slice(0, 2000) || null };
+  const body: any = { application_id: appId, event, url: url?.slice(0, 2000) || null, ...troubleshootingFields(session) };
   if (event === "filled") {
     body.filled_fields = (res.filled ?? []).map((f: any) => ({
       label: f.label,
@@ -641,7 +744,7 @@ async function agentReport(appId: any, event: string, res: any, url: any, tabId:
         ? { label: item, reason: "No answer yet" }
         : { label: String(item?.label || "the open field"), required: Boolean(item?.required), reason: "No answer yet" },
     );
-  } else if (event === "failed") {
+  } else if (event === "failed" || event === "stopped") {
     body.failure_code = res.failure_code ?? "unknown";
     body.note = String(res.message ?? "").slice(0, 1000) || null;
   } else if (event === "submitted") {
@@ -656,6 +759,35 @@ async function agentReport(appId: any, event: string, res: any, url: any, tabId:
   await (await bridge()).report(body).catch((err: any) => console.warn("[JobHunt] agent report failed:", err?.message));
 }
 
+/** The run's model session and this extension's version, for the platform's troubleshooting records. */
+function troubleshootingFields(session: string | null) {
+  const version = chrome.runtime.getManifest?.().version;
+  return { ...(session ? { session_id: session } : {}), ...(version ? { runtime_version: version.slice(0, 40) } : {}) };
+}
+
+// A run this service worker was driving, kept in session storage: if the worker dies mid-run (Chrome
+// restarts idle extensions), the next worker reports it as interrupted, once.
+const WORKER_ID = crypto.randomUUID();
+const runKey = (tabId: number) => `agentRun:${tabId}`;
+
+async function reportLostRuns() {
+  const all = ((await chrome.storage.session.get(null as any)) ?? {}) as Record<string, any>;
+  for (const [key, run] of Object.entries(all)) {
+    if (!key.startsWith("agentRun:") || run?.worker === WORKER_ID) continue;
+    await chrome.storage.session.remove(key);
+    if (run?.appId == null) continue;
+    await (await bridge()).report({
+      application_id: run.appId,
+      event: "stopped",
+      failure_code: "worker_restarted",
+      note: "The extension restarted during the run.",
+      url: run.url ?? null,
+      ...troubleshootingFields(run.session ?? null),
+    }).catch(() => {});
+  }
+}
+void reportLostRuns().catch(() => {});
+
 /** Starts the agent in a tab: from an extension page (finds the application by URL) or the page's panel. */
 async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, allowCreditFallback = true, page: any = null) {
   const owner = await settings();
@@ -669,7 +801,7 @@ async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, 
   if (previous?.tabId === tabId) {
     // A restart is silent: the old run's closing lines must not appear in the new run's chat.
     previous.notify = async () => {};
-    previous.stop("Restarted.");
+    previous.stop("Restarted.", null);
     await previous.runPromise;
   }
   const b = await bridge();
@@ -679,7 +811,8 @@ async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, 
     const company = clip(page?.company, 200);
     return b.trackApplication({ url: url.split("#")[0], title, ...(company ? { company } : {}) });
   };
-  const app = appId != null ? await b.application(appId) : (localFixture ? null : (await b.lookup(url) ?? await trackPage()));
+  const known = appId != null ? await knownApplication(b, tabId, appId) : null;
+  const app = known ?? (localFixture ? null : (await b.lookup(url) ?? await trackPage()));
   const id = app?.id ?? null;
   const p = await profile();
   await setTab(tabId, { appId: id, origin: new URL(url).origin, tracked: id !== null });
@@ -758,7 +891,7 @@ async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, 
       setAttentionBadge(agent.driver.tabId, message.status === "waiting");
       return chrome.tabs.sendMessage(agent.driver.tabId, { ...message, planner: agent.planner, autoSubmit: submit }, { frameId: 0 }).catch(() => {});
     },
-    report: (event, res, pageUrl) => agentReport(id, event, res, pageUrl, agent.driver.tabId),
+    report: (event, res, pageUrl) => agentReport(id, event, res, pageUrl, agent.driver.tabId, modelSession),
   });
   agent.planner = modelDriven ? custom?.enabled ? "custom" : "platform" : "rules";
   agent.driver.onTabChanged = async (nextId, nextUrl) => {
@@ -767,8 +900,15 @@ async function agentStart(tabId, url, appId, autoSubmit = false, debug = false, 
     await setTab(nextId, { appId: id, origin: new URL(nextUrl).origin, tracked: id !== null });
   };
   agents.set(tabId, agent);
-  if (id !== null) await b.report({ application_id: id, event: "opened", url: url.slice(0, 2000) }).catch(() => {});
+  if (id !== null) await b.report({ application_id: id, event: "opened", url: url.slice(0, 2000), ...troubleshootingFields(modelSession) }).catch(() => {});
+  await chrome.storage.session.set({ [runKey(tabId)]: { appId: id, session: modelSession, url: url.split(/[?#]/)[0]!.slice(0, 2000), worker: WORKER_ID } }).catch(() => {});
   agent.runPromise = agent.run();
+  void agent.runPromise.finally(async () => {
+    // Only this run's marker: a newer run in the same tab keeps its own.
+    const key = runKey(tabId);
+    const marker = (await chrome.storage.session.get(key).catch(() => ({})))[key];
+    if (marker?.session === modelSession) await chrome.storage.session.remove(key).catch(() => {});
+  });
   return { started: true, appId: id };
 }
 
@@ -787,13 +927,22 @@ function agentControl(tabId, action, text) {
   return true;
 }
 
+function setBadge(tabId, text, color) {
+  try {
+    void Promise.resolve(chrome.action?.setBadgeText?.({ tabId, text })).catch(() => {});
+    if (text) void Promise.resolve(chrome.action?.setBadgeBackgroundColor?.({ tabId, color })).catch(() => {});
+  } catch { /* no toolbar badge here */ }
+}
+
+// A form agent waiting for the user's answer shows "!" on the toolbar icon until answered.
+const waitingTabs = new Set();
+
 /** A "!" on the toolbar icon of the tab whose form agent is waiting for the user's answer. */
 function setAttentionBadge(tabId, waiting) {
   if (tabId == null) return;
-  try {
-    void Promise.resolve(chrome.action?.setBadgeText?.({ tabId, text: waiting ? "!" : "" })).catch(() => {});
-    if (waiting) void Promise.resolve(chrome.action?.setBadgeBackgroundColor?.({ tabId, color: "#b45309" })).catch(() => {});
-  } catch { /* no toolbar badge here */ }
+  if (waiting) waitingTabs.add(tabId);
+  else waitingTabs.delete(tabId);
+  setBadge(tabId, waiting ? "!" : "", "#b45309");
 }
 
 function agentStatus(tabId) {
@@ -803,8 +952,9 @@ function agentStatus(tabId) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  waitingTabs.delete(tabId);
   const agent = agents.get(tabId);
-  if (agent?.tabId === tabId) agent.stop("The tab was closed.");
+  if (agent?.tabId === tabId) agent.stop("The tab was closed.", "tab_closed");
   agents.delete(tabId);
 });
 
@@ -830,7 +980,7 @@ const handlers = {
     };
   },
   saveCustomAI: async (msg) => {
-    await bridge();
+    await bridge("account");
     const baseUrl = endpoint(msg.baseUrl);
     const model = typeof msg.model === "string" ? msg.model.trim() : "";
     if (!model || model.length > 200) throw new Error("Enter a model identifier.");
@@ -861,7 +1011,7 @@ const handlers = {
     } finally { customProviderChanging = false; }
   },
   testCustomAI: async (msg?: any) => {
-    await bridge();
+    await bridge("account");
     let configToTest: any;
     if (msg?.baseUrl) {
       const baseUrl = endpoint(msg.baseUrl);
@@ -891,10 +1041,10 @@ const handlers = {
     testedProviderRevision = revision;
     return true;
   },
-  aiSettings: async () => (await bridge()).aiSettings(),
+  aiSettings: async () => (await bridge("account")).aiSettings(),
   selectAI: async (msg) => {
     if (msg.mode !== "platform") throw new Error("Configure Custom AI provider on this device.");
-    return (await bridge()).selectAI({ mode: "platform" });
+    return (await bridge("account")).selectAI({ mode: "platform" });
   },
   deleteAIProvider: async () => {
     if (testedProviderRevision !== customProviderRevision) throw new Error("Test your saved on-device provider before deleting the retained key.");
@@ -904,12 +1054,18 @@ const handlers = {
     const provider = ({ "api.openai.com": "openai", "api.anthropic.com": "anthropic", "generativelanguage.googleapis.com": "gemini" })[host];
     if (!provider) throw new Error("Use the matching provider preset to test and remove its retained server key.");
     testedProviderRevision = -1;
-    return (await bridge()).deleteAIProvider(provider);
+    return (await bridge("account")).deleteAIProvider(provider);
   },
   openWebsite: (msg) => openWebsite(msg.path),
+  // Settings page only (not in CONTENT_MESSAGES): the one-time data notice.
+  dataNotice: async () => ({ agreed: await dataNoticeAgreed(), version: DATA_NOTICE_VERSION }),
+  agreeDataNotice: async () => {
+    await chrome.storage.local.set({ dataNotice: { version: DATA_NOTICE_VERSION, agreedAt: new Date().toISOString() } });
+    return true;
+  },
   connectionSettings: async () => {
     const s = await settings();
-    return { baseUrl: s.baseUrl, configured: Boolean(s.token), extensionEngine: s.extensionEngine, agentVision: s.agentVision !== false, fillOptional: s.fillOptional !== false, aiDrafts: s.aiDrafts, autoApply: s.autoApply === true, autoShowLauncher: s.autoShowLauncher !== false, launcherHiddenSites: hiddenSites(s), saveLearnedAnswers: s.saveLearnedAnswers !== false, autopilotWindows: s.autopilotWindows !== false, connectionType: s.connectionType ?? "manual" };
+    return { baseUrl: s.baseUrl, configured: Boolean(s.token), extensionEngine: s.extensionEngine, agentVision: s.agentVision !== false, fillOptional: s.fillOptional !== false, aiDrafts: s.aiDrafts, autoApply: s.autoApply === true, autoShowLauncher: s.autoShowLauncher !== false, autoCheckJobs: s.autoCheckJobs !== false, launcherHiddenSites: hiddenSites(s), saveLearnedAnswers: s.saveLearnedAnswers !== false, autopilotWindows: s.autopilotWindows !== false, connectionType: s.connectionType ?? "manual" };
   },
   saveManualConnection: async (msg) => {
     const baseUrl = await platformOrigin();
@@ -923,7 +1079,7 @@ const handlers = {
   pairingPoll: () => pairingPoll(),
   pairingCancel: () => chrome.storage.session.remove(["pairing", "browserLogin"]),
   disconnect: async () => {
-    try { await (await bridge()).disconnect(); }
+    try { await (await bridge("account")).disconnect(); }
     catch (error: any) { if (error?.status !== 401) throw error; }
     await clearConnection();
     return true;
@@ -937,7 +1093,23 @@ const handlers = {
     agents.get(sender.tab.id)?.driver?.setPointerHeld?.(msg.down === true);
     return true;
   },
-  hello: (msg, sender) => hello(sender.tab.id, msg.url, msg.reloaded === true),
+  hello: async (msg, sender) => {
+    const tabUrl = sender.url || msg.url;
+    const greeting: any = await hello(sender.tab.id, tabUrl, msg.reloaded === true);
+    // The job card: allowed where the launcher may detect forms, unless the user turned it off.
+    // Never in an unattended Autopilot window: nobody is there to read it.
+    const s = await settings();
+    let origin = "";
+    let hostname = "";
+    try {
+      ({ origin, hostname } = new URL(tabUrl));
+    } catch {
+      return { ...greeting, jobCheck: false };
+    }
+    const allowed = !greeting?.unattended && Boolean(s.token) && await dataNoticeAgreed() && origin !== s.baseUrl && !APPLYSHORTLY_HOST.test(hostname) && !NON_APPLICATION_HOST.test(hostname);
+    return { ...greeting, jobCheck: allowed && jobCheckOn(s, tabUrl) };
+  },
+  ...jobCardHandlers({ bridge, getTab, openWebsite, chrome }),
   webSession: async (msg, sender) => {
     if (new URL(sender.url).origin !== await platformOrigin()) throw new Error("Message not permitted.");
     return websiteSession(msg.signedIn === true);
@@ -990,17 +1162,56 @@ const handlers = {
     if (msg.event.application_id == null) return null;
     if (msg.event.event === "submission_attempted" && sender.tab) {
       const tab = await getTab(sender.tab.id);
-      if (tab) await setTab(sender.tab.id, { ...tab, attemptPending: true });
+      // The page as it was before the first click, for the AI submit check (kept across a page change).
+      const beforeText = typeof msg.beforeText === "string" ? msg.beforeText.slice(0, PAGE_TEXT_CHARS) : "";
+      if (tab) await setTab(sender.tab.id, { ...tab, attemptPending: true, attemptText: tab.attemptText || beforeText });
     }
     const result = ["submission_attempted", "submitted"].includes(msg.event.event)
       ? await syncOutcome(msg.event) : await (await bridge()).report(msg.event);
     if (msg.event.event === "submitted" && sender.tab) {
       const running = agents.get(sender.tab.id);
-      if (running && !running.stopped) running.stop("Application submitted.");
+      if (running && !running.stopped) running.stop("Application submitted.", null);
       await clearTab(sender.tab.id);
       await autopilotAttempted(sender.tab.id, { confirmed: true });
     }
     return result;
+  },
+  // A submit attempt the page didn't confirm by itself: one AI read of the page before and after
+  // the click, once per attempt, only for the engines that use AI (the Rule based engine never
+  // calls a model). It can only confirm; anything else leaves the attempt for the user to check.
+  submitCheck: async (msg: any, sender: any) => {
+    const tabId = sender.tab?.id;
+    const tab = tabId !== undefined ? await getTab(tabId) : null;
+    if (!tab?.attemptPending || tab.appId == null || tab.submitChecked) return null;
+    const owner = await settings();
+    if (owner.extensionEngine !== "ai_led" && owner.extensionEngine !== "auto") return null;
+    const before = String(tab.attemptText ?? "");
+    const after = String(msg.afterText ?? "").slice(0, PAGE_TEXT_CHARS);
+    if (!before || !pageChanged(before, after)) return null;
+    await setTab(tabId, { ...tab, submitChecked: true });
+    const input = { url: String(sender.url ?? "").split("#")[0].slice(0, 2000), before_text: before, after_text: after };
+    const custom = await getCustomAI();
+    if (custom?.enabled) return customSubmitCheck(custom, input).catch(() => null);
+    const screenshot = owner.agentVision !== false ? await captureTabJpeg(sender.tab).catch(() => undefined) : undefined;
+    const res = await (await bridge()).submitCheck({ application_id: tab.appId, ...input, ...(screenshot ? { screenshot } : {}) }).catch(() => null);
+    // The platform gates the answer too; the same gate here keeps an older or faulty server from confirming on its own.
+    return res ? verifySubmitCheck(res.verdict, res.evidence, before, after) : null;
+  },
+  // The Apply button's check: is the form on this page a job application? One answer per address
+  // for the browser session; an error answers "unclear" (the button stays) and is asked again later.
+  formCheck: async (msg: any, sender: any) => {
+    const input = formCheckInput(msg.page, String(sender.url ?? ""));
+    // Nothing from a page goes to ApplyShortly or an AI provider before the data notice is agreed.
+    if (!input.url || !input.fields.length || !(await dataNoticeAgreed())) return "unclear";
+    const key = `formCheck:${input.url}`;
+    const cached = (await chrome.storage.session.get(key))[key];
+    if (cached?.verdict) return formCheckVerdict(cached.verdict);
+    const custom = await getCustomAI();
+    const verdict = custom?.enabled
+      ? await customFormCheck(custom, input).catch(() => null)
+      : await bridge().then((b) => b.formCheck(input)).then((r) => formCheckVerdict(r?.verdict)).catch(() => null);
+    if (verdict) await chrome.storage.session.set({ [key]: { verdict, at: Date.now() } });
+    return verdict ?? "unclear";
   },
   // Auto apply clicked the form's Submit button in this tab.
   autoApplied: (_msg: any, sender: any) => autopilotAttempted(sender.tab.id),
@@ -1012,14 +1223,24 @@ const handlers = {
   agentControl: (msg: any, sender: any) => agentControl(fromPage(sender) ? sender.tab.id : msg.tabId, msg.action, msg.text),
   agentStatus: (msg: any, sender: any) => agentStatus(fromPage(sender) ? sender.tab.id : msg.tabId),
   openOptions: () => chrome.runtime.openOptionsPage(),
+  // The sidebar: its settings, the account and this page, and the website's pages it links to.
+  panelPrefs: (msg: any) => panelPrefs(msg.set),
+  panelStatus: (_msg: any, sender: any) => panelStatus(sender.tab.id, sender.url),
+  openApplications: () => openWebsite("/applications"),
+  openAddJob: (_msg: any, sender: any) => openWebsite(`/applications?${new URLSearchParams({ add: "1", url: sender.url })}`),
   openProfile: () => openWebsite("/profile?from=extension"),
+  // The panel's "Verify on ApplyShortly": the run to verify ("Yes, I submitted it"), else In progress,
+  // where unconfirmed submissions wait (Verify outcome).
+  openSubmissionCheck: (msg: any) => openWebsite(Number.isInteger(msg.runId) && msg.runId > 0
+    ? `/applications/runs/${msg.runId}`
+    : "/applications?tab=in-progress"),
   test: async () => {
     profileCache = null;
     return status(undefined, undefined);
   },
 };
 
-// Keyboard shortcut (Alt+Shift+F by default); the toolbar icon opens src/ui/popup.html instead. Open the panel on the page and start.
+// Keyboard shortcut (Alt+Shift+F by default): open the panel on the page and start.
 // An untracked page is filled without asking. If starting fails (not connected, a lookup error), the page
 // runs it itself, so the panel shows the reason with a way to fix it.
 async function openPanel(tab: any) {
@@ -1034,12 +1255,25 @@ async function openPanel(tab: any) {
 }
 chrome.commands?.onCommand.addListener((command, tab) => { if (command === "autofill") void openPanel(tab); });
 
+// The toolbar icon opens the sidebar on the page, or closes it when it is open (there is no popup). Pages the extension can't run on open ApplyShortly.
+async function openSidebar(tab: any) {
+  if (!tab?.id) return;
+  if (!/^https?:/.test(tab.url ?? "")) return void openWebsite("/applications").catch(() => {});
+  try {
+    await sendToTab(tab.id, { type: "toggleSidebar" });
+  } catch (err: any) {
+    console.warn("[JobHunt] could not open the sidebar:", err?.message);
+    await openWebsite("/applications").catch(() => {});
+  }
+}
+chrome.action?.onClicked?.addListener((tab) => void openSidebar(tab));
+
 const clip = (value: any, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
 
 /** The page's job for drafting on an untracked page, trimmed to the API's limits; none without a title. */
 
 
-const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "coverLetter", "report", "openOptions", "openProfile", "panelPreference", "panelPointer", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "launcherHideSite", "launcherTurnOff"]);
+const CONTENT_MESSAGES = new Set(["hello", "context", "suggest", "assist", "resume", "coverLetter", "report", "openOptions", "openProfile", "openSubmissionCheck", "panelPreference", "panelPointer", "webSession", "agentStart", "agentControl", "agentStatus", "autoApplied", "submitCheck", "formCheck", "launcherHideSite", "launcherTurnOff", "panelPrefs", "panelStatus", "openApplications", "openAddJob", ...JOB_CARD_MESSAGES]);
 
 async function dispatch(msg: any, sender: any) {
   await storageReady;
@@ -1047,7 +1281,7 @@ async function dispatch(msg: any, sender: any) {
   const handler = handlers[msg.type];
   if (!handler) throw new Error("Unknown extension message.");
   const senderBaseUrl = typeof sender.url === "string" ? sender.url.split(/[?#]/, 1)[0] : "";
-  const extensionPage = ["src/ui/options.html", "src/ui/popup.html"].some((path) => senderBaseUrl === chrome.runtime.getURL(path));
+  const extensionPage = ["src/ui/options.html"].some((path) => senderBaseUrl === chrome.runtime.getURL(path));
   if (!extensionPage) {
     if (!sender.tab || !/^https?:/.test(sender.url ?? "") || !CONTENT_MESSAGES.has(msg.type)) throw new Error("Message not permitted.");
     // "resume" and "coverLetter" name an application to get its own files, so they are held to the tab's application too.
@@ -1068,7 +1302,7 @@ async function dispatch(msg: any, sender: any) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   dispatch(msg, sender)
     .then((data) => sendResponse({ ok: true, data }))
-    .catch((err) => sendResponse({ ok: false, error: err?.message ?? String(err), status: err?.status, code: err?.code }));
+    .catch((err) => sendResponse({ ok: false, error: err?.message ?? String(err), status: err?.status, code: err?.code, runId: err?.runId }));
   return true;
 });
 
@@ -1078,6 +1312,14 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   await platformOrigin();
   await ensureAutopilotAlarm();
   if (reason === "install" && !(await settings()).token) await chrome.runtime.openOptionsPage();
+  // Already signed in from an earlier version: show the data notice once; pages wait for it.
+  else if (reason === "update" && (await settings()).token && !(await dataNoticeAgreed())) await chrome.runtime.openOptionsPage();
+});
+
+// A new connection (sign-in on the website or in settings) shows the data notice if it isn't agreed yet.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.token?.newValue || changes.token.oldValue) return;
+  void dataNoticeAgreed().then((agreed) => { if (!agreed) return chrome.runtime.openOptionsPage(); }).catch(() => {});
 });
 
 // The browser reconnects by itself once the user has connected it (a browser start, an

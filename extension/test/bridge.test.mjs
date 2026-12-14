@@ -131,6 +131,67 @@ test('BridgeError preserves the platform error code on HTTP 402 responses', asyn
       bridge.agentModel({ messages: [] }),
       (error) => error.status === 402 && error.code === 'plan_limit',
     );
+    // An unconfirmed submission names the run to verify; a bad id is dropped.
+    globalThis.fetch = async () => new Response(
+      JSON.stringify({ detail: 'Verify the previous submission before autofilling again.', code: 'submission_unconfirmed', run_id: 42 }),
+      { status: 409, statusText: 'Conflict' },
+    );
+    await assert.rejects(
+      bridge.agentModel({ messages: [] }),
+      (error) => error.status === 409 && error.code === 'submission_unconfirmed' && error.runId === 42,
+    );
+    globalThis.fetch = async () => new Response(
+      JSON.stringify({ detail: 'Verify the previous submission before autofilling again.', code: 'submission_unconfirmed', run_id: '../x' }),
+      { status: 409, statusText: 'Conflict' },
+    );
+    await assert.rejects(bridge.agentModel({ messages: [] }), (error) => error.runId === undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('agentModel retries without the troubleshooting facts when an older platform rejects them', async () => {
+  const bodies = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ('diagnostic' in body) {
+      return new Response(JSON.stringify({ detail: [{ loc: ['body', 'diagnostic'], msg: 'Extra inputs are not permitted' }] }),
+        { status: 422, statusText: 'Unprocessable Entity' });
+    }
+    return new Response(JSON.stringify({ text: 'ok', tool_calls: [] }), { status: 200 });
+  };
+  try {
+    const bridge = new JobHuntBridge('http://x.test', 't');
+    const res = await bridge.agentModel({ session_id: 's'.repeat(20), diagnostic: { page_url: 'https://x.test' } });
+    assert.equal(res.text, 'ok');
+    assert.equal(bodies.length, 2);
+    assert.equal('diagnostic' in bodies[1], false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('an event an older platform rejects is sent again without the newer optional fields', async () => {
+  const bodies = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ('session_id' in body || 'runtime_version' in body) {
+      return new Response(JSON.stringify({ detail: [
+        { loc: ['body', 'runtime_version'], msg: 'Extra inputs are not permitted' },
+        { loc: ['body', 'session_id'], msg: 'Extra inputs are not permitted' },
+      ] }), { status: 422, statusText: 'Unprocessable Entity' });
+    }
+    return new Response(JSON.stringify({ application_id: 1, status: 'filling' }), { status: 200 });
+  };
+  try {
+    const bridge = new JobHuntBridge('http://x.test', 't');
+    await bridge.report({ application_id: 1, event: 'failed', failure_code: 'unknown', runtime_version: '1.0.0', session_id: 's'.repeat(20) });
+    assert.equal(bodies.length, 2);
+    assert.deepEqual(Object.keys(bodies[1]).sort(), ['application_id', 'event', 'failure_code']);
   } finally {
     globalThis.fetch = realFetch;
   }
