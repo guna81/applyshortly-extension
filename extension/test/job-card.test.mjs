@@ -126,6 +126,7 @@ test("card errors name what to do: credits, sign-in, retry", () => {
   assert.equal(J.errorText({ status: 401 }).action, "settings");
   assert.equal(J.errorText({ status: 503 }).action, "retry");
   assert.equal(J.errorText({ status: 429 }).action, "retry");
+  assert.equal(J.errorText({ status: 404, message: "Not Found" }).action, null);
 });
 
 // ---- background half ----
