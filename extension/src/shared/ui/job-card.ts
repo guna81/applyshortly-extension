@@ -245,6 +245,7 @@
     if (code === "data_notice" || status === 428) return { text: "Review and accept the data notice in settings first.", action: "settings" };
     if (status === 429) return { text: "Too many checks right now. Try again in a minute.", action: "retry" };
     if (status === 503) return { text: "The AI is unavailable. Try again shortly.", action: "retry" };
+    if (status === 404) return { text: "Job checks aren't available on your ApplyShortly account yet.", action: null };
     if (status === 422) return { text: clean(err?.message) || "Couldn't read this job's details.", action: null };
     if (status === 409 && /work history/i.test(String(err?.message))) return { text: "Add your work history to your profile first.", action: "profile" };
     if (status === 409 && /profile/i.test(String(err?.message))) return { text: "Finish your profile on ApplyShortly first.", action: "settings" };

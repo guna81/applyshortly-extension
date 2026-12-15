@@ -1273,6 +1273,9 @@
       if (seq !== jobSeq) return;
       // A page that turned out not to describe a job (422) stays quiet unless the user asked.
       if (err?.status === 422 && !fresh) return dropJob();
+      // A platform without job checks answers 404 "Not Found": an automatic check stays quiet
+      // instead of a red banner on every form (the user can still ask, and is told why).
+      if (err?.status === 404 && !fresh) return dropJob();
       job = { ...job, status: "error", error: J.errorText(err) };
       panel.jobChanged();
     }
