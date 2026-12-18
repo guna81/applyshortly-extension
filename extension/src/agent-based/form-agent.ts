@@ -21,6 +21,8 @@ const MAX_TURNS = 10; // model calls in one planning step without acting on the 
 const MAX_REFUSED = 4; // consecutive refused turns before the user is asked
 const MAX_NUDGES = 2;
 const MAX_HISTORY = 16; // recent messages; durable answers/instructions are repeated in the current snapshot
+const HISTORY_COMPACT_CHARS = 48_000; // keep earlier snapshots immutable for prefix caching until history grows past this or MAX_HISTORY
+const COMPACT_KEEP = MAX_HISTORY - 4; // leave headroom after compaction so the next few turns stay cache-stable
 const MAX_QUESTIONS = 30;
 const OLD_RESULT = 400; // characters kept of a tool result once a newer page message exists
 export const MAX_INPUT_TOKENS = 1_000_000; // per application run (set 2026-11-18): the input sent to the model, estimated as characters / 4, history included
@@ -89,8 +91,13 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   const note = (key: string, value: any) => { if (options.debug === true) debugNotes.push({ [key]: value }); };
 
   const newId = () => `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
-  /** The history as the platform takes it: older snapshots shrunk, the oldest pair dropped past the limit. */
+  /** The history as the platform takes it: kept immutable while small for prompt-cache reuse;
+   *  older snapshots/results shrink and oldest pairs drop once the window or char budget is exceeded. */
   const compact = () => {
+    const totalChars = st.messages.reduce((sum: number, m: any) => (
+      sum + String(m.text ?? "").length + (m.results ?? []).reduce((s: number, r: any) => s + String(r.content ?? "").length, 0)
+    ), 0);
+    if (st.messages.length <= MAX_HISTORY && totalChars <= HISTORY_COMPACT_CHARS) return;
     const lastUser = st.messages.findLastIndex((m: any) => m.role === "user");
     st.messages.forEach((m: any, i: number) => {
       if (m.role !== "user" || i === lastUser) return;
@@ -98,7 +105,8 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       // An old tool result (a page read can be 29,000 characters) is kept short: the model has acted on it. The call ids stay, so every call is still answered.
       if (m.results?.length) m.results = m.results.map((r: any) => (String(r.content ?? "").length > OLD_RESULT ? { ...r, content: `${cut(r.content, OLD_RESULT)} … (shortened: an older result)` } : r));
     });
-    while (st.messages.length > MAX_HISTORY) {
+    const targetLen = st.messages.length > MAX_HISTORY ? COMPACT_KEEP : MAX_HISTORY;
+    while (st.messages.length > targetLen) {
       st.messages.splice(0, 2);
       if (st.messages[0]?.role === "user") st.messages[0].results = []; // they answered a message that is gone
     }
@@ -170,7 +178,14 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         results.push({ id: p.id, content: lines.join("\n"), is_error: error });
       } else if (p.kind === "ask") {
         let content: string;
-        if (body.skip_question) { guards.skip(st.gs, obs, p.ref, p.question); content = "The user will fill this themselves on the page. Do not ask about it again and do not write to it."; }
+        let isError = false;
+        if (body.ask_deferred) {
+          const key = questionKey(p.question);
+          st.asked = st.asked.filter((k: string) => k !== key);
+          if (st.questions > 0) st.questions -= 1;
+          content = "Not asked yet: an earlier action in this turn failed or changed the page. Resolve that first and ask again if still needed.";
+          isError = true;
+        } else if (body.skip_question) { guards.skip(st.gs, obs, p.ref, p.question); content = "The user will fill this themselves on the page. Do not ask about it again and do not write to it."; }
         else if (body.user_reply) {
           replyUsed = true;
           const el = obs.elements.find((e: any) => e.ref === p.ref);
@@ -187,7 +202,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           guards.recordAnswer(st.gs, obs, p.ref, body.user_reply);
           // The field's identity from when it was asked: refs can shift when the page changes before the reply arrives.
           st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000) });
-          content = `The user replied: ${JSON.stringify(cut(body.user_reply, 1000))}. If this answers the pending question, use it (and if it declines or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
+          content = `The user replied: ${JSON.stringify(cut(body.user_reply, 1000))}. If this answers the pending question, use it (and if it declines or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). When writing a plain answer and another independent open question follows, emit the write and ask_user for the next question together in this turn unless it is a search/typeahead picker or may reveal a conditional follow-up. If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
         } else {
           content = body.user_message ? "The user sent a conversational message, not a field answer. Respond to that message; do not record it as an answer or fill the pending field from it." : "The user pressed Continue without answering (they may have dealt with it on the page). Look at the page again.";
           // Not answered (a chat message, Continue, or a session that ended and was reopened): the question may be asked
@@ -195,7 +210,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           const key = questionKey(p.question);
           st.asked = st.asked.filter((k: string) => k !== key);
         }
-        if (p.id) results.push({ id: p.id, content, is_error: false }); else notes.push(content);
+        if (p.id) results.push({ id: p.id, content, is_error: isError }); else notes.push(content);
       } else if (p.kind === "done") {
         if (body.user_reply) replyUsed = true;
         results.push({ id: p.id, content: body.user_reply || body.user_message ? `The user wrote: ${cut(body.user_reply || body.user_message, 1000)}` : "The user reviewed the form and continued. Look at the page again and carry on.", is_error: false });
@@ -307,12 +322,24 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           if (actions.length) { put("Not executed: the page changes after the actions above; look again next step.", true); ended = true; continue; }
           put(...(await look(c.name, args, ctx)));
         } else if (c.name === "ask_user") {
-          if (actions.length) { put("Not asked yet: the actions above run first. Ask again if you still need to.", true); ended = true; continue; }
+          const askEl = typeof args.ref === "string" ? obs.elements.find((e: any) => e.ref === args.ref) : null;
+          const askGroup = askEl ? guards.groupKey(obs, askEl) : null;
+          const touchesAsk = (a: any) => {
+            if (a.ref === args.ref) return true;
+            if (!askGroup || !a.ref) return false;
+            const el = obs.elements.find((e: any) => e.ref === a.ref);
+            return Boolean(el && guards.groupKey(obs, el) === askGroup);
+          };
+          const canFollowActions = Boolean(ctx.body.user_reply)
+            && actions.length > 0
+            && actions.every((a) => ["type", "select", "check"].includes(a.type))
+            && !actions.some(touchesAsk);
+          if (actions.length && !canFollowActions) { put("Not asked yet: the actions above run first. Ask again if you still need to.", true); ended = true; continue; }
           const qText = cut(args.question, 1000).trim() || message.result.message;
           const qActions = Array.isArray(args.actions) && args.actions.length ? args.actions : message.result.actions;
           const asked: any = checkQuestion({ ...args, question: qText, actions: qActions }, obs);
           if (asked.error) { put(asked.error, true); refused += 1; continue; }
-          terminal = { kind: "ask", id: c.id, ...asked }; put("Asked the user. Their answer arrives with the next snapshot."); results.pop(); ended = true;
+          terminal = { kind: "ask", id: c.id, ...asked }; ended = true;
         } else if (c.name === "posting_gone") {
           if (actions.length) { put("Not executed: the actions above run first. Call posting_gone again afterwards.", true); ended = true; continue; }
           terminal = { kind: "gone", id: c.id, reason: cut(args.reason, 1000).trim() || message.result.message }; ended = true;
@@ -365,6 +392,14 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       if (actions.length) {
         if (ctx.tentativeReplies?.length && actions.some((a) => ["type", "select", "check", "upload"].includes(a.type)) && !actions.some(touchesPending)) {
           revertTentative();
+        }
+        if (terminal?.kind === "ask") {
+          const askedField = terminal.question.ref ? ctx.obs.elements.find((e: any) => e.ref === terminal.question.ref) : null;
+          pend.push({ kind: "ask", id: terminal.id, ref: terminal.question.ref ?? null, question: terminal.question.text, field: askedField ? guards.identity(ctx.obs, askedField) : null, group: askedField ? guards.groupKey(ctx.obs, askedField) : null });
+          const q = terminal.question;
+          st.asked.push(questionKey(q.text)); if (q.kind === "question") st.questions += 1;
+          st.carry = results; st.pending = pend; st.refusedTurns = 0;
+          return finish({ status: "ask_user", message: message.result.message || q.text, actions, question: q });
         }
         st.carry = results; st.pending = pend; st.refusedTurns = 0;
         return finish({ status: "continue", message: message.result.message, actions });

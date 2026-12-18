@@ -1805,3 +1805,100 @@ test("execute verifies rule-based formatted numeric writes via holdsTyped", asyn
   assert.equal(res.verified, true);
   assert.equal(res.committed, "22,00,000");
 });
+
+test("controller skips turn-0 and reply/skip screenshots and idle settles, and preserves results across combined write + ask_user", async () => {
+  let salary = "";
+  const settleArgs = [];
+  const driver = new GuardedDriver({
+    top: () => frameObs([
+      { ref: "1", role: "textbox", name: "Salary", value: salary, required: true },
+      { ref: "2", role: "textbox", name: "Notice", value: "", required: true },
+    ], { document_id: "doc" }),
+  });
+  driver.pickerOpen = false;
+  driver.insertText = async (text) => { salary = text; };
+  driver.committed = "90000";
+  const baseCall = driver.call.bind(driver);
+  driver.call = async (frame, name, ...args) => {
+    if (name === "settle") settleArgs.push(args[0]);
+    return baseCall(frame, name, ...args);
+  };
+  const seen = [];
+  const questions = [];
+  let agent;
+  agent = new Agent({
+    tabId: 1, appId: null, driver, files: async () => null, verifiedCommands: true,
+    report: async () => {},
+    notify: (u) => {
+      if (u.status === "waiting" && u.question?.kind === "question") {
+        questions.push(u.question.text);
+        if (questions.length === 1) queueMicrotask(() => agent.reply("90000"));
+        else if (questions.length === 2) queueMicrotask(() => agent.skip());
+      }
+      if (u.status === "ready") agent.stop();
+    },
+    step: async (req) => {
+      seen.push({ screenshot: req.observation.screenshot, results: req.results, user_reply: req.user_reply, skip_question: req.skip_question, ask_deferred: req.ask_deferred });
+      if (seen.length === 1) {
+        return { guarded_commands: true, session_id: "s", status: "ask_user", want_screenshot: true, actions: [], question: { kind: "question", ref: "0.1", text: "Salary?" } };
+      }
+      if (seen.length === 2) {
+        return {
+          guarded_commands: true, session_id: "s", status: "ask_user", want_screenshot: true,
+          actions: [{ type: "type", ref: "0.1", text: "90000", command_id: "c1", observation_id: req.observation.observation_id }],
+          question: { kind: "question", ref: "0.2", text: "Notice?" },
+        };
+      }
+      return { guarded_commands: true, session_id: "s", status: "ready_for_review", actions: [] };
+    },
+  });
+  await agent.run();
+  assert.equal(seen[0].screenshot, undefined, "turn 0 should not capture a screenshot");
+  assert.equal(seen[1].screenshot, undefined, "reply to ask_user should not capture a screenshot");
+  assert.equal(seen[1].user_reply, "90000");
+  assert.equal(seen[2].screenshot, undefined, "skip to ask_user should not capture a screenshot");
+  assert.equal(seen[2].skip_question, true);
+  assert.equal(seen[2].results.length, 1, "action result from combined write + ask_user must be preserved");
+  assert.equal(seen[2].results[0].ok, true);
+  assert.deepEqual(questions, ["Salary?", "Notice?"]);
+  // Turn 0 settle (400) + post-write verify settle (100); no idle settles on reply or skip.
+  assert.deepEqual(settleArgs, [400, 100]);
+});
+
+test("controller defers ask_user without showing it when an earlier action in the same turn fails", async () => {
+  const driver = new GuardedDriver({
+    top: () => frameObs([
+      { ref: "1", role: "textbox", name: "Salary", value: "", required: true },
+      { ref: "2", role: "textbox", name: "Notice", value: "", required: true },
+    ], { document_id: "doc" }),
+  });
+  driver.pickerOpen = false;
+  driver.committed = "";
+  const seen = [];
+  const questions = [];
+  let agent;
+  agent = new Agent({
+    tabId: 1, appId: null, driver, files: async () => null, verifiedCommands: true,
+    report: async () => {},
+    notify: (u) => {
+      if (u.status === "waiting" && u.question?.kind === "question") questions.push(u.question.text);
+      if (u.status === "ready") agent.stop();
+    },
+    step: async (req) => {
+      seen.push({ ask_deferred: req.ask_deferred, results: req.results, screenshot: req.observation.screenshot });
+      if (seen.length === 1) {
+        return {
+          guarded_commands: true, session_id: "s", status: "ask_user",
+          actions: [{ type: "type", ref: "0.1", text: "90000", command_id: "c1", observation_id: req.observation.observation_id }],
+          question: { kind: "question", ref: "0.2", text: "Notice?" },
+        };
+      }
+      return { guarded_commands: true, session_id: "s", status: "ready_for_review", actions: [] };
+    },
+  });
+  await agent.run();
+  assert.deepEqual(questions, []);
+  assert.equal(seen[1].ask_deferred, true);
+  assert.equal(seen[1].results[0].ok, false);
+  assert.equal(seen[1].screenshot, "SHOT");
+});

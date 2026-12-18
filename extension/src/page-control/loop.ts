@@ -901,7 +901,7 @@ export class Agent {
     let sessionId = null;
     let results = [];
     let extra: any = {};
-    let wantScreenshot = true;
+    let wantScreenshot = false;
     let annotateScreenshot = false;
     const stuckLooked = new Set(); // stuck fields already given the one extra look
     let focusQuery = "";
@@ -918,7 +918,8 @@ export class Agent {
           const input = await this.waitForUser();
           if (input.kind === "stop") break;
         }
-        await settle(this.driver, settleQuietMs);
+        if (settleQuietMs > 0) await settle(this.driver, settleQuietMs);
+        settleQuietMs = 400;
         let observed = null;
         if (!this.driver.dialog) {
           try {
@@ -1229,11 +1230,56 @@ export class Agent {
           break;
         }
         if (res.status === "ask_user") {
+          let askObs = observation;
+          let askRefs = refs;
+          let askFrames = frames;
+          if (plannedActions.length > 0) {
+            const actionsClean = results.length === plannedActions.length
+              && results.every((r) => r.ok && !r.result?.picker_open && !r.result?.search_pending);
+            let deferAsk = !actionsClean;
+            if (!deferAsk && res.question?.kind === "question") {
+              if (settleQuietMs > 0) await settle(this.driver, settleQuietMs);
+              settleQuietMs = 0; // already settled; avoid double-settling after reply/skip
+              try {
+                const after = await withDeadline(observeTab(this.driver, {
+                  screenshot: false, annotate: false, extended: true, query: focusQuery,
+                }), STEP_DEADLINE_MS, "reading the page");
+                const beforeFields = new Set(scanFields(observation).fields.map((f) => `${f.role}|${f.name}|${f.group ?? ""}`));
+                const afterScan = scanFields(after.observation);
+                const newFieldAppeared = afterScan.fields.some((f) => !f.answered && !beforeFields.has(`${f.role}|${f.name}|${f.group ?? ""}`));
+                const sameDoc = (after.observation.document_id ?? after.observation.url) === (observation.document_id ?? observation.url);
+                const qRef = String(res.question.ref ?? "").replace(/^g\d+:/, "");
+                const beforeTarget = qRef ? observation.elements.find((e) => e.ref === qRef) : null;
+                const afterTarget = qRef ? after.observation.elements.find((e) => e.ref === qRef) : null;
+                const qStillValid = !qRef || Boolean(afterTarget && !afterTarget.disabled && (!beforeTarget || afterTarget.name === beforeTarget.name));
+                if (!sameDoc || newFieldAppeared || !qStillValid) {
+                  deferAsk = true;
+                } else {
+                  askObs = after.observation;
+                  askRefs = after.refs;
+                  askFrames = after.frames;
+                  this.progress = {
+                    field_total: afterScan.fields.length,
+                    field_answered: afterScan.fields.filter((f) => f.answered).length,
+                  };
+                }
+              } catch {
+                deferAsk = true;
+              }
+            }
+            if (deferAsk) {
+              this.last = { ...this.last, question: null };
+              extra = { ask_deferred: true };
+              wantScreenshot = true;
+              this.emit();
+              continue;
+            }
+          }
           if (res.question?.kind === "question") {
             // A picker the page reports as a textbox is still a dropdown: its choices become the
             // card's buttons, not "type your answer / draft it".
-            const view = comboView(observation);
-            const domChoices = await questionChoices(this.driver, refs, frames, view, res.question);
+            const view = comboView(askObs);
+            const domChoices = await questionChoices(this.driver, askRefs, askFrames, view, res.question);
             const fallbackChoices = Array.isArray(res.question.choices) ? res.question.choices.map((c) => String(c).trim()).filter(Boolean).slice(0, 30) : [];
             const choices = domChoices.length ? domChoices : fallbackChoices;
             const target = view.elements.find((e) => e.ref === String(res.question.ref ?? "").replace(/^g\d+:/, ""));
@@ -1250,8 +1296,10 @@ export class Agent {
           if (input.kind === "reply") extra = { user_reply: input.text };
           else if (input.kind === "skip") extra = { skip_question: true };
           else extra = { resumed: true };
-          wantScreenshot = true;
-          results = [];
+          const mayHaveEditedPage = input.kind !== "reply" && input.kind !== "skip";
+          wantScreenshot = mayHaveEditedPage || res.question?.kind === "blocker";
+          if (!wantScreenshot) annotateScreenshot = false;
+          settleQuietMs = mayHaveEditedPage ? 400 : 0;
         }
         this.emit();
       }

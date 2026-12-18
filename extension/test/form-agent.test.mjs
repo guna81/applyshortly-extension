@@ -290,18 +290,24 @@ test("click_at becomes a click on the one control under the point", async () => 
   assert.deepEqual([plan.actions[0].type, plan.actions[0].ref], ["click", "e1"]);
 });
 
-test("older snapshots shrink to a stub while the latest snapshot carries current delta metadata", async () => {
-  const { request, seen } = scripted({ tool_calls: [call("scroll", { direction: "down" })] }, { tool_calls: [call("scroll", { direction: "down" })] }, { tool_calls: [call("done", { summary: "x" })] });
+test("older snapshots stay immutable for prefix caching until compaction, then shrink to a stub", async () => {
+  const replies = [...Array.from({ length: 10 }, () => ({ tool_calls: [call("scroll", { direction: "down" })] })), { tool_calls: [call("done", { summary: "x" })] }];
+  const { request, seen } = scripted(...replies);
   const step = make(request);
   const obs = (id) => observation([el("e1", "textbox", "Name", { value: "A" })], { observation_id: id, text: "A very long page text ".repeat(50) });
   let plan = await step(body(obs("o1")));
+  const firstUserText = seen[0].messages[1].content;
   plan = await step(body(obs("o2"), { results: [{ index: 0, ok: true, command_id: plan.actions[0].command_id }] }));
   await step(body(obs("o3"), { results: [{ index: 0, ok: true, command_id: plan.actions[0].command_id }] }));
-  const history = seen[2].look.history;
-  const users = history.filter((m) => m.role === "user");
-  assert.equal(users.length, 2);
-  for (const message of users) assert.ok(message.text.length < 200, `older snapshot not shrunk: ${message.text.length}`);
+  // Within the cache window, turn 1's user message stays byte-identical for prefix caching.
+  assert.equal(seen[1].look.history[0].text, firstUserText);
+  assert.equal(seen[2].look.history[0].text, firstUserText);
   assert.match(seen[2].messages[1].content, /Page text unchanged; get_page_text retrieves it/, "the current snapshot explains the omitted text");
+  // Once history exceeds MAX_HISTORY, older snapshots shrink to stubs.
+  for (let i = 4; i <= 10; i++) plan = await step(body(obs(`o${i}`), { results: [{ index: 0, ok: true, command_id: plan.actions[0].command_id }] }));
+  const users = seen.at(-1).look.history.filter((m) => m.role === "user");
+  assert.ok(users.length >= 2);
+  assert.ok(users[0].text.length < 200, `older snapshot not shrunk after compaction: ${users[0].text.length}`);
 });
 
 test("past 16 messages the oldest pair is dropped and the new first message loses its orphan results", async () => {
@@ -479,15 +485,23 @@ test("every model call adds its input to the application's token count, history 
   assert.ok(saved.at(-1).tokens > 100, "the system message and snapshot are counted");
 });
 
-test("an old tool result is shortened in the history, its call id kept, so the input does not grow with every page read", async () => {
-  const big = "x".repeat(20000);
-  const { request, seen } = scripted({ tool_calls: [call("get_page_text")] }, { tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] }, { tool_calls: [call("done", { summary: "all set" })] });
+test("an old tool result is shortened in the history when history crosses the compaction budget", async () => {
+  const big = "x".repeat(28000);
+  const { request, seen } = scripted(
+    { tool_calls: [call("get_page_text")] },
+    { tool_calls: [call("get_page_text")] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] },
+    { tool_calls: [call("get_page_text")] },
+    { tool_calls: [call("get_page_text")] },
+    { tool_calls: [call("done", { summary: "all set" })] },
+  );
   const step = make(request, { readPage: async () => big });
-  const obs = observation([el("e1", "textbox", "First name")]);
-  const first = await step(body(obs));
-  await step(body(observation([el("e1", "textbox", "First name", { value: "Asha" })], { observation_id: "obs-2" }), { results: [{ index: 0, ok: true, command_id: first.actions?.[0]?.command_id, result: { verified: true, value_after: "Asha" } }] }));
+  const obs1 = observation([el("e1", "textbox", "First name")], { text: big });
+  const first = await step(body(obs1));
+  const obs2 = observation([el("e1", "textbox", "First name", { value: "Asha" })], { observation_id: "obs-2", url: "https://example.test/apply/2", text: "y".repeat(28000) });
+  await step(body(obs2, { results: [{ index: 0, ok: true, command_id: first.actions?.[0]?.command_id, result: { verified: true, value_after: "Asha" } }] }));
   const sizes = seen.at(-1).look.history.flatMap((m) => (m.results ?? []).map((r) => r.content.length));
-  assert.ok(sizes.every((n) => n < 1700), `older results are short, got ${sizes}`);
+  assert.ok(sizes.length > 0 && sizes.every((n) => n < 1700), `older results are short, got ${sizes}`);
 });
 
 test("page messages that follow each other without a model answer in between do not stack whole snapshots", async () => {
@@ -1029,4 +1043,75 @@ test("ask_user preserves optional choices array and deliver records formatted wr
     ["Expected CTC", "22,00,000"],
     ["Resume", "resume.pdf"],
   ]);
+});
+
+test("after user_reply, agent may combine a plain write with ask_user for the next independent field and recover on ask_deferred", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Expected salary?" })] },
+    { tool_calls: [
+      call("type_text", { ref: "e1", text: "90000" }),
+      call("ask_user", { ref: "e2", question: "Notice period?" }),
+    ] },
+    { tool_calls: [call("type_text", { ref: "e2", text: "2 weeks" })] },
+  );
+  const step = make(request);
+  const obs1 = observation([
+    el("e1", "textbox", "Expected salary"),
+    el("e2", "textbox", "Notice period"),
+  ]);
+  const first = await step(body(obs1));
+  assert.equal(first.status, "ask_user");
+  const combined = await step(body(obs1, { user_reply: "90000" }));
+  assert.equal(combined.status, "ask_user");
+  assert.equal(combined.actions.length, 1);
+  assert.equal(combined.actions[0].type, "type");
+  assert.equal(combined.actions[0].ref, "e1");
+  assert.equal(combined.question.ref, "e2");
+
+  const obs2 = observation([
+    el("e1", "textbox", "Expected salary", { value: "90000" }),
+    el("e2", "textbox", "Notice period"),
+  ], { observation_id: "obs-2" });
+  const done = await step(body(obs2, {
+    user_reply: "2 weeks",
+    results: [{ index: 0, command_id: combined.actions[0].command_id, ok: true, result: { verified: true, committed: "90000" } }],
+  }));
+  assert.equal(done.filled.some((f) => f.label === "Expected salary" && f.value === "90000"), true);
+  assert.ok(seen.length >= 3);
+
+  // When ask_deferred is true, the question is not counted as asked and can be asked again.
+  const { request: reqDef } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Expected salary?" })] },
+    { tool_calls: [
+      call("type_text", { ref: "e1", text: "90000" }),
+      call("ask_user", { ref: "e2", question: "Notice period?" }),
+    ] },
+    { tool_calls: [call("ask_user", { ref: "e2", question: "Notice period?" })] },
+  );
+  const stepDef = make(reqDef);
+  await stepDef(body(obs1));
+  const c2 = await stepDef(body(obs1, { user_reply: "90000" }));
+  const reasked = await stepDef(body(obs1, {
+    ask_deferred: true,
+    results: [{ index: 0, command_id: c2.actions[0].command_id, ok: false, detail: "Rejected" }],
+  }));
+  assert.equal(reasked.status, "ask_user");
+  assert.equal(reasked.question.ref, "e2");
+});
+
+test("without user_reply, ask_user after actions is still deferred in the same turn", async () => {
+  const { request } = scripted(
+    { tool_calls: [
+      call("type_text", { ref: "e1", text: "Ada" }),
+      call("ask_user", { ref: "e2", question: "Notice period?" }),
+    ] },
+  );
+  const step = make(request);
+  const obs = observation([
+    el("e1", "textbox", "First name"),
+    el("e2", "textbox", "Notice period"),
+  ]);
+  const res = await step(body(obs));
+  assert.equal(res.status, "continue");
+  assert.equal(res.question, null);
 });
