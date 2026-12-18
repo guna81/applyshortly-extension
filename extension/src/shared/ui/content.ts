@@ -515,10 +515,12 @@
       await agentControl("reply", message);
       return panel.idle();
     }
+    const ask = P.agentAsk(q, agent?.agent_engine);
     chat.lines.push({
       role: "assistant", local: true,
       text: q.choices?.length ? "Pick one of the options, or tell me which one fits." : "Tell me what to put in the form.",
-      choices: P.agentAsk(q)?.choices.filter((choice) => choice !== P.DRAFT_REPLY),
+      choices: ask?.choices ?? [],
+      actions: (ask?.actions ?? []).filter((a) => a !== P.DRAFT_REPLY),
     });
     panel.idle();
   }

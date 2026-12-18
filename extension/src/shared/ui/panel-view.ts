@@ -193,6 +193,12 @@
         min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
       .quick button:hover:not(:disabled) { background: var(--accent-soft); }
       .quick button:disabled { opacity: .6; cursor: default; }
+      .quick-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-top: 6px; min-width: 0; max-width: 100%; }
+      .quick-actions button { font: inherit; font-size: 12px; padding: 2px 0; cursor: pointer;
+        border: 0; border-radius: 4px; background: transparent; color: var(--muted);
+        text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 2px; }
+      .quick-actions button:hover:not(:disabled) { color: var(--fg); text-decoration-color: currentColor; }
+      .quick-actions button:disabled { opacity: .5; cursor: default; }
       .thinking { align-self: flex-start; padding-left: 32px; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
       .thinking .spin { width: 14px; height: 14px; }
       .composer { padding: 10px 12px; border-top: 1px solid var(--line); }
@@ -1030,7 +1036,8 @@
         if (line.role === "user") return void log.append(el("div", { class: "bubble user" }, line.text));
         // Like the website's chat: a bot avatar, the message, what it filled, then the question it asks.
         const q = line.question;
-        const last = i === lines.length - 1 && line.choices?.length;
+        const isLast = i === lines.length - 1;
+        const last = isLast && line.choices?.length;
         const listed = last && (line.choices.length > 4 || line.choices.some((c) => String(c).length > 60));
         const shown = listed ? choiceMatches(line.choices, ctl.chat.draft) : null;
         const quick = last
@@ -1038,6 +1045,10 @@
             line.choices.map((c, n) => el("button", { type: "button", hidden: shown ? !shown[n] : false, disabled: ctl.chat.pending || agentBusy(), onclick: () => void ctl.askAssistant(c) }, c))),
           // A long list can hide its last options below the fold: say how many there are, and that typing narrows it.
           listed && line.choices.length > 6 ? el("p", { class: "quick-hint" }, `${line.choices.length} options. Scroll, or type below to filter.`) : null]
+          : null;
+        const actionsRow = isLast && line.actions?.length
+          ? el("div", { class: "quick-actions", role: "group", "aria-label": "Other actions" },
+            line.actions.map((a) => el("button", { type: "button", disabled: ctl.chat.pending || agentBusy(), onclick: () => void ctl.askAssistant(a) }, a)))
           : null;
         log.append(el("div", { class: line.step ? "turn step-turn" : "turn" },
           el("span", { class: "avatar" }, icon(BOT)),
@@ -1048,7 +1059,7 @@
               q.step ? el("p", { class: "step" }, q.step) : null,
               el("p", { class: "label" }, q.label),
               q.note ? el("p", { class: "note" }, q.note) : null,
-              quick) : quick,
+              quick, actionsRow) : [quick, actionsRow],
             line.warnings?.map((w) => el("p", { class: "warn" }, w)))));
       });
       if (ctl.chat.pending) log.append(el("div", { class: "thinking", role: "status" }, el("span", { class: "spin" }), "Thinking…"));

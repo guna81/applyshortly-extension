@@ -27,8 +27,8 @@ const MAX_QUESTIONS = 30;
 const OLD_RESULT = 400; // characters kept of a tool result once a newer page message exists
 export const MAX_INPUT_TOKENS = 1_000_000; // per application run (set 2026-11-18): the input sent to the model, estimated as characters / 4, history included
 const MAX_PAGE_READS = 2;
-// The "Draft it for me" button on the agent's question. A draft request typed in the user's own words is not matched here: the model reads it as the user's say (agent-prompt.js).
-const DRAFT_REQUEST = "Draft it for me";
+// The "Draft answer" button on the agent's question (also accepts legacy "Draft it for me" from the web app). A draft request typed in the user's own words is not matched here: the model reads it as the user's say (agent-prompt.js).
+const DRAFT_REQUESTS = new Set(["Draft answer", "Draft it for me"]);
 const UI_ACTIONS = ["draft", "skip", "on_page"];
 const READ_TOOLS = new Set(["find", "read_page", "get_page_text", "screenshot", "read_console", "read_network", "web_fetch", "search_saved_answers"]);
 const ACTION_TOOLS = new Set(["type_text", "select_option", "press_key", "click", "click_at", "check", "upload", "scroll", "wait", "wait_for", "hover", "drag", "switch_tab", "fill_form", "options", "review"]);
@@ -530,8 +530,8 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   const planStep = async (inputBody: any) => {
     let body = inputBody;
     const obs = normalizeObservation(body.observation);
-    // The "Draft it for me" button on the agent's question: tells the model to draft that one field regardless of the "Auto-draft open-ended answers" switch.
-    if (String(body.user_reply ?? "") === DRAFT_REQUEST) {
+    // The "Draft answer" button on the agent's question: tells the model to draft that one field regardless of the "Auto-draft open-ended answers" switch.
+    if (DRAFT_REQUESTS.has(String(body.user_reply ?? ""))) {
       body = { ...body, user_reply: undefined, user_message: "Draft it for me: write the answer to the pending question yourself, as long as the question asks for, using only my profile, the job and my earlier answers. Never invent legal status, consent, employment, numbers or qualifications; ask if a needed fact is missing." };
     }
     if (body.user_message) st.instructions.push(cut(body.user_message, 2000));

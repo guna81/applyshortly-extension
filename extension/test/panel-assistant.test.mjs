@@ -1086,7 +1086,7 @@ test("an optional personal fact gets no Draft button, and a typed draft request 
   page.start();
   await until(() => page.shadow()?.querySelector(".bubble.assistant"), "greeting");
   assert.match(page.shadow().querySelector(".bubble.assistant").textContent, /“Middle Name” is optional: tell me what to put, or leave it blank\./);
-  assert.deepEqual([...page.shadow().querySelectorAll(".quick button")].map((b) => b.textContent), ["Leave it blank"]);
+  assert.deepEqual([...page.shadow().querySelectorAll(".quick-actions button")].map((b) => b.textContent), ["Leave blank"]);
 
   const input = page.shadow().querySelector(".composer-input");
   input.value = "Draft it for me";
@@ -1548,11 +1548,11 @@ test("controller: the agent's own Draft it for me button goes to the agent, and 
   page.start();
   await until(() => page.sent.filter((m) => m.type === "agentStart"), "native controller start");
   page.message({ type: "agentUpdate", status: "waiting", guarded_commands: true, agent_engine: "ai_led", appId: 5, log: [], question: { kind: "question", text: asked, ref: "goal", actions: ["draft"] } });
-  const quick = () => [...page.shadow().querySelectorAll(".quick button")];
-  await until(() => quick().filter((b) => b.textContent === "Draft it for me"), "the draft button the agent chose");
-  assert.deepEqual(quick().map((b) => b.textContent), ["Draft it for me"]);
-  quick().find((b) => b.textContent === "Draft it for me").click();
-  await until(() => page.sent.filter((m) => m.type === "agentControl" && m.action === "reply" && m.text === "Draft it for me"), "the request goes to the agent");
+  const actions = () => [...page.shadow().querySelectorAll(".quick-actions button")];
+  await until(() => actions().filter((b) => b.textContent === "Draft answer"), "the draft button the agent chose");
+  assert.deepEqual(actions().map((b) => b.textContent), ["Draft answer", "Fill on page"]);
+  actions().find((b) => b.textContent === "Draft answer").click();
+  await until(() => page.sent.filter((m) => m.type === "agentControl" && m.action === "reply" && m.text === "Draft answer"), "the request goes to the agent");
   assert.ok(!/Here's a draft|I'll write it/.test(page.shadow().textContent));
   page.win.close();
 });
@@ -1574,7 +1574,7 @@ test("controller: the agent's fill summary and next question are separate messag
   const questionCard = page.shadow().querySelector(".question");
   assert.ok(summaryBubble && !summaryBubble.textContent.includes(question));
   assert.ok(questionCard.textContent.includes(question) && !questionCard.textContent.includes(summary));
-  assert.deepEqual([...page.shadow().querySelectorAll(".quick button")].map((b) => b.textContent), ["Leave it blank"]);
+  assert.deepEqual([...page.shadow().querySelectorAll(".quick-actions button")].map((b) => b.textContent), ["Leave blank"]);
   page.win.close();
 });
 
@@ -1616,7 +1616,7 @@ test("controller: an incomplete AI-led handoff lists missing fields without re-a
   page.start();
   await until(() => page.sent.some((m) => m.type === "agentStart"), "agent start");
   page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: [], question: { kind: "question", text: "What is your current company?", actions: ["on_page"] } });
-  const chip = await until(() => [...page.shadow().querySelectorAll(".quick button")].find((b) => b.textContent === "I'll fill it on the page"), "on_page chip");
+  const chip = await until(() => [...page.shadow().querySelectorAll(".quick-actions button")].find((b) => b.textContent === "Fill on page"), "on_page chip");
   chip.click();
   await until(() => page.sent.some((m) => m.type === "agentControl" && m.action === "skip"), "skip sent");
   const closing = "Please complete the company and position fields, then review and submit the application.";
@@ -1641,7 +1641,7 @@ test("rules_led ready does not re-ask fields the user deferred with I'll fill it
   page.start();
   await until(() => page.sent.some((m) => m.type === "agentStart"), "agent start");
   page.message({ type: "agentUpdate", status: "waiting", agent_engine: "rules_led", appId: 5, log: [], question: { kind: "question", text: "What is your current company?" } });
-  const chip = await until(() => [...page.shadow().querySelectorAll(".quick button")].find((b) => b.textContent === "I'll fill it on the page"), "on_page chip");
+  const chip = await until(() => [...page.shadow().querySelectorAll(".quick-actions button")].find((b) => b.textContent === "Fill on page"), "on_page chip");
   chip.click();
   await until(() => page.sent.some((m) => m.type === "agentControl" && m.action === "skip"), "skip sent");
   page.message({ type: "agentUpdate", status: "ready", agent_engine: "rules_led", appId: 5, message: "Review the form and finish any remaining fields.", log: [] });
