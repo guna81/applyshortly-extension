@@ -20,7 +20,7 @@ const obs = (elements, extra = {}) => ({
   results: [],
 });
 
-test("ruleAgent fills profile fields one per step and disambiguates Company/School name from candidate name", async () => {
+test("ruleAgent batches independent profile fields in page order and disambiguates Company/School name from candidate name", async () => {
   const step = ruleAgent(PROFILE, null);
   const fields = [
     { ref: "0.1", role: "textbox", name: "Full name", required: true, value: "" },
@@ -28,17 +28,10 @@ test("ruleAgent fills profile fields one per step and disambiguates Company/Scho
     { ref: "0.3", role: "textbox", name: "School name", required: true, value: "" },
     { ref: "0.4", role: "textbox", name: "Email", required: true, value: "" },
   ];
-  const written = [];
-  for (let i = 0; i < 4; i++) {
-    const res = await step(obs(fields));
-    assert.equal(res.status, "continue");
-    assert.equal(res.agent_engine, "rules_led");
-    assert.equal(res.actions.length, 1);
-    const act = res.actions[0];
-    written.push([act.ref, act.text]);
-    fields.find((f) => f.ref === act.ref).value = act.text;
-  }
-  assert.deepEqual(written, [
+  const res = await step(obs(fields));
+  assert.equal(res.status, "continue");
+  assert.equal(res.agent_engine, "rules_led");
+  assert.deepEqual(res.actions.map((act) => [act.ref, act.text]), [
     ["0.1", "Alex Testperson"],
     ["0.2", "Example Test Co"],
     ["0.3", "Example Test University"],
@@ -421,16 +414,10 @@ test("ruleAgent fills salary when currency matches and converts INR to LPA", asy
     { ref: "0.2", role: "textbox", name: "Desired Annual Pay (in INR)", required: true, value: "" },
   ]));
   assert.equal(first.status, "continue");
-  assert.deepEqual(first.actions.map((a) => [a.ref, a.text]), [["0.1", "22"]]);
-  const second = await step({
-    ...obs([
-      { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "22" },
-      { ref: "0.2", role: "textbox", name: "Desired Annual Pay (in INR)", required: true, value: "" },
-    ]),
-    results: [{ index: 0, ok: true, result: { verified: true, value_after: "22" } }],
-  });
-  assert.equal(second.status, "continue");
-  assert.deepEqual(second.actions.map((a) => [a.ref, a.text]), [["0.2", "2200000"]]);
+  assert.deepEqual(first.actions.map((a) => [a.ref, a.text]), [
+    ["0.1", "22"],
+    ["0.2", "2200000"],
+  ]);
 });
 
 test("ruleAgent fills salary and numeric fields as whole numbers without decimals", async () => {
@@ -448,37 +435,12 @@ test("ruleAgent fills salary and numeric fields as whole numbers without decimal
     { ref: "0.4", role: "textbox", name: "Expected Bonus", required: true, value: "" },
   ]));
   assert.equal(first.status, "continue");
-  assert.deepEqual(first.actions.map((a) => [a.ref, a.text]), [["0.1", "23"]]);
-  const second = await step({
-    ...obs([
-      { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "23" },
-      { ref: "0.2", role: "textbox", name: "Current Annual Salary (INR)", required: true, value: "" },
-      { ref: "0.3", role: "textbox", name: "Total Years of Experience", required: true, value: "" },
-      { ref: "0.4", role: "textbox", name: "Expected Bonus", required: true, value: "" },
-    ]),
-    results: [{ index: 0, ok: true, result: { verified: true, value_after: "23" } }],
-  });
-  assert.deepEqual(second.actions.map((a) => [a.ref, a.text]), [["0.2", "1850000"]]);
-  const third = await step({
-    ...obs([
-      { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "23" },
-      { ref: "0.2", role: "textbox", name: "Current Annual Salary (INR)", required: true, value: "1850000" },
-      { ref: "0.3", role: "textbox", name: "Total Years of Experience", required: true, value: "" },
-      { ref: "0.4", role: "textbox", name: "Expected Bonus", required: true, value: "" },
-    ]),
-    results: [{ index: 0, ok: true, result: { verified: true, value_after: "1850000" } }],
-  });
-  assert.deepEqual(third.actions.map((a) => [a.ref, a.text]), [["0.3", "6"]]);
-  const fourth = await step({
-    ...obs([
-      { ref: "0.1", role: "textbox", name: "Expected Salary (LPA)", required: true, value: "23" },
-      { ref: "0.2", role: "textbox", name: "Current Annual Salary (INR)", required: true, value: "1850000" },
-      { ref: "0.3", role: "textbox", name: "Total Years of Experience", required: true, value: "6" },
-      { ref: "0.4", role: "textbox", name: "Expected Bonus", required: true, value: "" },
-    ]),
-    results: [{ index: 0, ok: true, result: { verified: true, value_after: "6" } }],
-  });
-  assert.deepEqual(fourth.actions.map((a) => [a.ref, a.text]), [["0.4", "150000"]]);
+  assert.deepEqual(first.actions.map((a) => [a.ref, a.text]), [
+    ["0.1", "23"],
+    ["0.2", "1850000"],
+    ["0.3", "6"],
+    ["0.4", "150000"],
+  ]);
 });
 
 test("ruleAgent skips uploading a new resume when a saved resume radio is already selected", async () => {
@@ -545,4 +507,58 @@ test("ruleAgent fills street_address, city, state, postal_code, and country from
   edgeFields[0].value = "Austin, Texas";
   const r2 = await edgeStep(obs(edgeFields));
   assert.equal(r2.status, "ask_user");
+});
+
+test("ruleAgent fills known fields first, then asks unknown optional and required fields strictly top to bottom", async () => {
+  const step = ruleAgent(PROFILE, null, { fillOptional: true });
+  const fields = [
+    { ref: "0.1", role: "textbox", name: "How did you hear about us?", required: false, value: "" },
+    { ref: "0.2", role: "textbox", name: "Favorite database?", required: true, value: "" },
+    { ref: "0.3", role: "textbox", name: "Email", required: true, value: "" },
+  ];
+  // Pass 1: known field filled first even though it is at the bottom.
+  const p1 = await step(obs(fields));
+  assert.equal(p1.status, "continue");
+  assert.deepEqual(p1.actions.map((a) => a.ref), ["0.3"]);
+  fields[2].value = PROFILE.email;
+
+  // Pass 2: unknown optional 0.1 appears above required 0.2, so 0.1 is asked first.
+  const q1 = await step({ ...obs(fields), results: [{ index: 0, ok: true, result: { verified: true } }] });
+  assert.equal(q1.status, "ask_user");
+  assert.equal(q1.question.ref, "0.1");
+  assert.equal(q1.question.optional, true);
+
+  const q2 = await step({ ...obs(fields), skip_question: true });
+  assert.equal(q2.status, "ask_user");
+  assert.equal(q2.question.ref, "0.2");
+  assert.equal(q2.question.optional, false);
+});
+
+test("ruleAgent breaks batch after upload/select/choice and drops unexecuted trailing actions from summary", async () => {
+  const step = ruleAgent({ ...PROFILE, country: "United States" }, null);
+  const fields = [
+    { ref: "0.1", role: "textbox", name: "Full name", required: true, value: "" },
+    { ref: "0.2", role: "select", name: "Country", options: ["United States", "Canada"], required: true, value: "" },
+    { ref: "0.3", role: "textbox", name: "Email", required: true, value: "" },
+  ];
+  const b1 = await step(obs(fields));
+  assert.deepEqual(b1.actions.map((a) => [a.type, a.ref]), [["type", "0.1"], ["select", "0.2"]]);
+  fields[0].value = PROFILE.full_name;
+  fields[1].value = "United States";
+
+  // Simulate aborting a 2-action batch after index 0 fails: index 1 was never executed.
+  const abortStep = ruleAgent(PROFILE, null, { handoffOnly: true });
+  const aFields = [
+    { ref: "0.1", role: "textbox", name: "Full name", required: true, value: "" },
+    { ref: "0.2", role: "textbox", name: "Email", required: true, value: "" },
+  ];
+  const ab = await abortStep(obs(aFields));
+  assert.equal(ab.actions.length, 2);
+  aFields[1].value = PROFILE.email; // suppose already filled/skipped on retry
+  const after = await abortStep({
+    ...obs(aFields),
+    results: [{ index: 0, ok: false, detail: "Rejected" }],
+  });
+  assert.equal(after.status, "handoff");
+  assert.equal(after.message, "");
 });

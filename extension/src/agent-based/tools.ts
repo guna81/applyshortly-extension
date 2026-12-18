@@ -34,9 +34,10 @@ export const TOOL_CATALOG = [
   tool("read_console", "Read recent console errors and warnings of the page (read-only)."),
   tool("read_network", "Read recent failed requests: status, method and URL without query (read-only)."),
   tool("search_saved_answers", "Search the candidate's full saved Answer Bank for screening questions not listed in the inline top saved answers.", { query: TEXT }, ["query"]),
-  tool("ask_user", "Ask one specific field question. ALWAYS bind the current field or choice option ref. question holds only that field's question, saved as the run's open question: a reply to the user's message goes in your text, not in question. Pass optional UI buttons in actions (draft, skip, on_page).", {
+  tool("ask_user", "Ask one specific field question. ALWAYS bind the current field or choice option ref. question holds only that field's question, saved as the run's open question: a reply to the user's message goes in your text, not in question. Pass optional UI buttons in actions (draft, skip, on_page), and for fixed-choice questions pass the exact visible options in choices so the user gets clickable reply buttons.", {
     ref: REF,
     question: { type: "string", maxLength: 1000 },
+    choices: { type: "array", items: { type: "string", maxLength: 200 }, maxItems: 30, description: "Optional exact visible option labels for fixed-choice questions (shown as clickable buttons when the control's DOM options cannot be read automatically)." },
     actions: { type: "array", items: { type: "string", enum: ["draft", "skip", "on_page"] }, maxItems: 3 },
     notes: { type: "array", maxItems: 30, description: "Required (pass [] when none apply). Context for answering OTHER open fields on this step, one per field ref, shown with those fields' questions: the job posting's or page's instruction (an exact phrase to start with, a word limit, a format), or the candidate's saved value with its currency or unit when the field asks for a different one.", items: { type: "object", properties: { ref: REF, note: { type: "string", maxLength: 300 } }, required: ["ref", "note"], additionalProperties: false } },
   }, ["ref", "question", "notes"]),

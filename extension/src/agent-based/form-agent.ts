@@ -146,15 +146,21 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
             else st.unverified[item.ref] = true;
           }
           if (["type", "select"].includes(item.type) && !(r.ok !== false && shown?.verified === true)) guards.noteAttempt(st.gs, obs, item.ref);
-          if (r.ok !== false && shown?.verified === true && ["type", "select", "check"].includes(item.type)) {
-            guards.noteWrite(st.gs, obs, item.ref);
-            const verified = obs.elements.find((e: any) => e.ref === item.ref);
-            if (verified) st.verified[item.ref] = JSON.stringify([obs.url, obs.document_id, snapElement(verified)]);
+          const acceptedWrite = r.ok !== false && !pendingPicker && (
+            (item.type === "upload")
+            || (["type", "select", "check"].includes(item.type) && (shown?.verified === true || shown?.changed === true))
+          );
+          if (acceptedWrite) {
+            if (shown?.verified === true) {
+              guards.noteWrite(st.gs, obs, item.ref);
+              const verified = obs.elements.find((e: any) => e.ref === item.ref);
+              if (verified) st.verified[item.ref] = JSON.stringify([obs.url, obs.document_id, snapElement(verified)]);
+            }
             const field = obs.elements.find((e: any) => e.ref === item.ref);
             if (field) {
               const id = guards.identity(obs, field);
               const kind = ["textarea", "select", "combobox", "radio", "checkbox", "file"].includes(field.role) ? field.role : "text";
-              const written = cut(item.value ?? field.value ?? field.name, 1000);
+              const written = cut(shown?.committed ?? shown?.value ?? item.value ?? field.value ?? field.name, 1000);
               const matchedSavedId = st.gs.answers[id] === undefined ? findSavedAnswerId(written) : null;
               const source = st.gs.answers[id] !== undefined ? "user" : matchedSavedId !== null ? "answer_bank" : "llm";
               st.filled[id] = { label: cut(field.group || field.name, 500), value: written, kind, source, needs_review: source === "llm", required: Boolean(field.required), ...(matchedSavedId !== null ? { answer_id: matchedSavedId } : {}) };
@@ -434,9 +440,12 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     const actions = isField
       ? [...new Set(Array.isArray(args.actions) ? args.actions.filter((a: any) => ["draft", "skip", "on_page"].includes(a) && !(a === "skip" && target?.required === true)) : [])]
       : [];
+    const choices = Array.isArray(args.choices)
+      ? [...new Set(args.choices.map((c: any) => cut(c, 200).trim()).filter(Boolean))].slice(0, 30)
+      : [];
     // How to answer the other open fields, from the posting or page, shown with their queued questions.
     const notes = Array.isArray(args.notes) ? args.notes.filter((n: any) => isObject(n) && typeof n.ref === "string" && String(n.note ?? "").trim()).slice(0, 30).map((n: any) => ({ ref: n.ref, note: cut(n.note, 300).trim() })) : [];
-    return { question: { kind: "question", ref: target ? target.ref : null, text, optional: target?.required === false, actions, ...(notes.length ? { notes } : {}) } };
+    return { question: { kind: "question", ref: target ? target.ref : null, text, optional: target?.required === false, actions, ...(choices.length ? { choices } : {}), ...(notes.length ? { notes } : {}) } };
   };
 
   const findSavedAnswerId = (value: string): number | null => {
@@ -547,7 +556,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     const plan = final.outcome;
     compact();
     const response: any = { ...base, filled: Object.values(st.filled), status: plan.status, message: cut(plan.message, 1000), actions: plan.actions ?? [], question: plan.question ?? null };
-    if (plan.question) { response.question = { kind: plan.question.kind, text: cut(plan.question.text, 1000), ref: plan.question.ref ?? null, optional: Boolean(plan.question.optional), ...(plan.question.actions ? { actions: plan.question.actions } : {}) }; }
+    if (plan.question) { response.question = { kind: plan.question.kind, text: cut(plan.question.text, 1000), ref: plan.question.ref ?? null, optional: Boolean(plan.question.optional), ...(plan.question.actions ? { actions: plan.question.actions } : {}), ...(plan.question.choices ? { choices: plan.question.choices } : {}) }; }
     // Report what is still open whenever the form goes back to the person: on review, and on a hand-back (a blocker such as
     // "could not continue"), so the panel, the Applications page and tests see which fields still need them.
     if (response.status === "ready_for_review" || response.question?.kind === "blocker") {

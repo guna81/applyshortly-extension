@@ -318,6 +318,8 @@ test("autoApplyBlockers: the agent's frame-aware readiness and a pending CAPTCHA
     "The site still needs you to complete its CAPTCHA. Do that, then submit it yourself",
   ]);
   assert.deepEqual(plain(P.autoApplyBlockers([], null, null, false)), ["No form fields found on this page"], "no readiness: unchanged");
+  assert.deepEqual(plain(P.autoApplyBlockers([], null, { total: 0, framed: 0, missing: [] }, false)), ["No form fields found on this page"], "empty step without submit still blocks");
+  assert.deepEqual(plain(P.autoApplyBlockers([], null, { total: 0, framed: 0, missing: [], hasSubmit: true }, false)), [], "read-only review step with submit button is ready");
 });
 
 test("readinessNote: names the first required fields left empty", () => {
@@ -629,4 +631,11 @@ test("applicationFormSignal shows the Apply button on any form that may be an ap
     [{ fields: [{ kind: "text", label: "Quantity" }, { kind: "select", label: "Colour" }], pathname: "/shop/shoe" }, "no sign it is for a person"],
     [{ fields: [{ kind: "text", label: "" }, { kind: "checkbox", label: "Show Phone Data Transfer to customers" }, { kind: "checkbox", label: "Show Car Mobile Holder to customers" }], pathname: "/seller/products" }, "phone or mobile in a toggle's label is not a contact box"],
   ]) assert.equal(P.applicationFormSignal(page), null, why);
+});
+
+test("readiness counts a long required question once and reports rejected answers", () => {
+  const label = "Do you require sponsorship by an employer for your right to work in your current location?";
+  const results = [{ field: { required: true, label }, status: "unresolved" }];
+  assert.equal(P.missingRequired(results, { missing: [{ name: label }] }).count, 1);
+  assert.equal(P.readinessNote({ missing: [{ name: "Mobile", invalid: true }] }), "Fields to correct or complete: “Mobile”.");
 });

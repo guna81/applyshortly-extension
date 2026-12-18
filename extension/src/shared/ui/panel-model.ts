@@ -80,7 +80,7 @@
   function missingRequired(results: any[], readiness: any = null) {
     const local = results.filter((r) => r.status === "unresolved");
     const extra = (readiness?.missing ?? []).filter((m: any) => m.framed ||
-      results.filter((r) => r.field?.required && r.field.label === m.name).length !== 1);
+      results.filter((r) => r.field?.label === m.name && (r.field.required || m.invalid)).length !== 1);
     return { local, extra, count: local.length + extra.length };
   }
 
@@ -89,7 +89,7 @@
    * has to be answered on the page, and a tracked application must not already be sent or
    * waiting for verification (retrying one could submit twice).
    * @param {any[]} results @param {any} app
-   * @param {{ total?: number, framed?: number, missing?: {name: string, framed?: boolean}[] } | null} [readiness]
+   * @param {{ total?: number, framed?: number, missing?: {name: string, framed?: boolean}[], hasSubmit?: boolean } | null} [readiness]
    * @param {boolean} [captchaPending]
    */
   function autoApplyBlockers(results: any[], app: any, readiness: any = null, captchaPending = false) {
@@ -99,7 +99,7 @@
     } else if (app?.status && !OPEN_STATUSES.includes(app.status)) {
       blockers.push(`This application is already ${String(app.status).replace(/_/g, " ")}`);
     }
-    if (!results.length && !(readiness?.total > 0)) blockers.push("No form fields found on this page");
+    if (!results.length && !(readiness?.total > 0) && !readiness?.hasSubmit) blockers.push("No form fields found on this page");
     const { local: unresolved, extra } = missingRequired(results, readiness);
     const topMissing = unresolved.length + extra.filter((m: any) => !m.framed).length;
     if (topMissing) blockers.push(`${plural(topMissing, "required field")} still ${topMissing === 1 ? "needs" : "need"} you`);
@@ -118,7 +118,7 @@
     if (!missing.length) return "";
     const names = missing.slice(0, 3).map((m: any) => `“${m.name}”`).join(", ");
     const more = missing.length > 3 ? ` and ${missing.length - 3} more` : "";
-    return `Still empty and required: ${names}${more}.`;
+    return `${missing.some((m: any) => m.invalid) ? "Fields to correct or complete" : "Still empty and required"}: ${names}${more}.`;
   }
 
   // The same sign-in paths the form agent treats as a login wall (page-control/page.js).

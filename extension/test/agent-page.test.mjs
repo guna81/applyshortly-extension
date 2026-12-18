@@ -746,6 +746,18 @@ test('a multi-value combobox reports selected chips, not its empty search input'
 });
 
 
+test("a tag picker reports its retained selections from removable list entries", () => {
+  const { A, observe } = page(`<form><label for="skill">Skill Set</label><ul>
+    <li><button type="button" aria-label="Remove skill : Python">×</button></li>
+    <li><span role="button" aria-label="Remove skill : Docker">×</span></li>
+    <li hidden><button type="button" aria-label="Remove skill : Java">×</button></li>
+    <li><input id="skill" required></li>
+  </ul></form>`);
+  const skill = byName(observe({ extended: true }), "Skill Set");
+  assert.equal(skill.value, "Python, Docker");
+  assert.equal(A.committedValue(skill.ref, true), "Python, Docker");
+});
+
 test("agent execution lets clicks through its panel and restores its original pointer events", () => {
   const { A, doc, win } = page('<jobhunt-autofill-panel style="display:block!important"></jobhunt-autofill-panel>');
   const panel = doc.querySelector("jobhunt-autofill-panel");
@@ -970,4 +982,40 @@ test("aria-autocomplete=list input without role=combobox reports popup, focuses 
   assert.equal(plain(A.typedSuggestion(loc.ref, "Tiruchirappalli, Tamil Nadu, India", false, false)).ok, true);
   assert.equal(plain(A.typedSuggestion(loc.ref, "Tiruchirappalli", false, true)).text, "Tiruchirappalli, Tamil Nadu, India");
   win.close();
+});
+
+test("observation reports visible custom validation on a populated phone field", () => {
+  const { doc, observe } = page(`<form>
+    <div><div><input type="tel" aria-label="Mobile" value="555 010 0199"></div>
+      <span class="field-error">Please enter a valid Mobile.</span></div>
+    <div><input aria-label="Name" value="Alex"><span class="field-error" hidden>Enter a name.</span></div>
+  </form>`);
+  const mobile = byName(observe(), "Mobile");
+  assert.equal(mobile.invalid, true);
+  assert.equal(mobile.error, "Please enter a valid Mobile.");
+  assert.equal(byName(observe(), "Name").invalid, false);
+  doc.querySelector(".field-error").hidden = true;
+  assert.equal(byName(observe(), "Mobile").invalid, false);
+});
+
+test("attach and state succeed when onChange clears input.files and renders a file chip", async () => {
+  const { doc, A, observe } = page(`<form>
+    <div id="wrap">
+      <label for="r">Candidate Resume *</label>
+      <div id="slot" role="button">Drop your file here</div>
+      <input id="r" type="file" style="display:none">
+    </div>
+  </form>`);
+  const input = doc.getElementById("r");
+  input.addEventListener("change", () => {
+    const file = input.files[0];
+    if (!file) return;
+    doc.getElementById("slot").innerHTML = `<span>${file.name}</span><button type="button" aria-label="Remove file"><svg></svg></button>`;
+    input.chosen = [];
+  });
+  const ref = byName(observe(), "Candidate Resume").ref;
+  const b64 = Buffer.from("%PDF-1.4").toString("base64");
+  assert.deepEqual(plain(await A.attach(ref, b64, "Ada_Resume.pdf", "application/pdf")), { ok: true, value: "Ada_Resume.pdf" });
+  assert.deepEqual(plain(A.state(ref)), { value: "Ada_Resume.pdf" });
+  assert.equal(byName(observe(), "Candidate Resume").value, "Ada_Resume.pdf");
 });

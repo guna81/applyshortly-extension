@@ -75,14 +75,28 @@
   // page; it only ever confirms, and only with words that are new on the page.
   const SUBMIT_CHECK_DELAY_MS = 6000;
   let submitCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let submitCheckAppId: number | null = null;
+  let submitCheckDone = false;
+  let submitCheckLastText = "";
   function scheduleSubmitCheck(appId) {
-    if (submitCheckTimer || submittedReported || appId == null) return;
+    if (submitCheckTimer || submitCheckDone || submittedReported || appId == null) return;
+    submitCheckAppId = appId;
     submitCheckTimer = setTimeout(() => void runSubmitCheck(appId), SUBMIT_CHECK_DELAY_MS);
   }
   async function runSubmitCheck(appId) {
+    submitCheckTimer = null;
+    if (submittedReported || submitCheckDone) return;
+    const afterText = pageText();
+    submitCheckLastText = afterText;
+    const res: any = await send({ type: "submitCheck", afterText }).catch(() => null);
     if (submittedReported) return;
-    const res: any = await send({ type: "submitCheck", afterText: pageText() }).catch(() => null);
-    if (!res?.confirmed || submittedReported) return;
+    if (!res?.confirmed) {
+      // A structured answer means the background ran its one AI check; null means skipped (e.g.
+      // page hadn't changed yet), so a later DOM update can re-schedule it.
+      if (res && typeof res === "object") submitCheckDone = true;
+      return;
+    }
+    submitCheckDone = true;
     if (!state) state = { appId, ctx: null, results: [] };
     await markSubmitted(`AI read the employer's confirmation: “${String(res.evidence).slice(0, 300)}”`);
   }
@@ -602,7 +616,7 @@
     if (state) { state.postingGone = gone; state.readiness = next.status === "ready" ? next.readiness ?? null : null; state.captchaPending = next.status === "ready" && next.captchaPending === true; }
     const required = P.missingRequired(state?.results ?? [], next.readiness);
     const missingNote = next.status === "ready" && required.count ? P.readinessNote({
-      missing: [...required.local.map((r) => ({ name: r.field.label })), ...required.extra],
+      missing: [...required.local.map((r) => ({ name: r.field.label, invalid: F.isInvalid(r.field) })), ...required.extra],
     }) : "";
     // Use the page's required-field check when the planner hands back an incomplete form.
     const agentBased = next.agent_engine === "ai_led";
@@ -739,7 +753,10 @@
         r.status = r.optional ? "optional" : "unresolved";
         changed = true;
       } else if (r.status === "filled" && !answeredNow(r.field)) {
-        Object.assign(r, { status: r.optional ? "optional" : "unresolved", reason: "The form cleared this answer. Please choose a value." });
+        const invalid = F.isInvalid(r.field);
+        const why = invalid ? F.invalidReason(r.field) : "";
+        Object.assign(r, { status: r.optional && !invalid ? "optional" : "unresolved",
+          reason: why ? `The site says: “${why}”` : "Please check this answer on the form." });
         changed = true;
       } else if (r.status === "filled" && F.isInvalid(r.field)) {
         const why = F.invalidReason(r.field);
@@ -819,11 +836,12 @@
           el.getAttribute("data-highlight") === "positive" &&
           [...el.querySelectorAll("h2")].some((h) => F.cleanLabel(h.textContent) === "Success")) return true;
       return text.length <= 600 && !/\b(not|unable|failed|error|already|cannot|couldn.t)\b/i.test(text) &&
-        /\b(?:your application (?:has been |was )?(?:successfully )?(?:submitted|received)|application (?:submitted|received) successfully|thank you for applying|we (?:have )?received your application)\b/i.test(text);
+        (/^(?:job )?application (?:submitted|received)[!.]*$/i.test(text) ||
+          /\b(?:your (?:job )?application (?:has been |was )?(?:successfully )?(?:submitted|received)|(?:job )?application (?:submitted|received) successfully|thank you for applying|we (?:have )?received your (?:job )?application)\b/i.test(text));
     }).map((el) => F.cleanLabel(el.textContent ?? ""));
   }
 
-  const STRONG_RECEIPT_RE = /\b(?:your application (?:has been |was )?(?:successfully )?(?:submitted|received)|application (?:submitted|received) successfully|we (?:have )?received your application)\b/i;
+  const STRONG_RECEIPT_RE = /\b(?:your (?:job )?application (?:has been |was )?(?:successfully )?(?:submitted|received)|(?:job )?application (?:submitted|received) successfully|we (?:have )?received your (?:job )?application)\b/i;
   const hasFormInputs = () => F.collectFields(document).some((f) => ["text", "select", "radio", "dropdown", "file"].includes(f.kind));
   const newReceipts = () => receiptTexts().filter((text) => !receiptBaseline.includes(text));
   const hasReceipt = () => newReceipts().length > 0;
@@ -842,6 +860,9 @@
     if (attemptPending) {
       if (hasReceipt()) void markSubmitted("site confirmed application receipt");
       else if (reachedConfirmationPage()) void markSubmitted("confirmation page");
+      else if (!submitCheckDone && !submitCheckTimer && submitCheckAppId != null && pageText() !== submitCheckLastText) {
+        scheduleSubmitCheck(submitCheckAppId);
+      }
       return;
     }
     if (!agentActive()) return;
@@ -904,9 +925,10 @@
 
   /**
    * "Auto apply": clicks the form's own Submit button, but only when every required field is
-   * answered, there is exactly one submit button, and the user doesn't cancel the countdown.
+   * answered, there is exactly one submit button, and (unless skipped for an explicit Submit click)
+   * the user doesn't cancel the countdown.
    */
-  async function autoApply(unattended = false) {
+  async function autoApply(unattended = false, { skipCountdown = false }: { skipCountdown?: boolean } = {}) {
     if (!state?.ctx || autoSubmitting || submittedReported) return;
     // A sign-in page (or account creation) is the user's to complete: the window stays for them.
     if (P.loginWall(location.pathname, [...document.querySelectorAll("input[type=password]")].some((el) => !isHidden(el)))) {
@@ -927,8 +949,10 @@
     }
     const form = button.form ?? button.closest("form");
     if (form && !(await formAccepted(form))) return;
-    if (!(await panel.countdown(AUTO_APPLY_DELAY_S))) return panel.toast("Submit cancelled. Nothing was submitted.");
-    // The user may have edited the form during the countdown.
+    if (!skipCountdown) {
+      if (!(await panel.countdown(AUTO_APPLY_DELAY_S))) return panel.toast("Submit cancelled. Nothing was submitted.");
+      // The user may have edited the form during the countdown.
+    }
     recheck();
     const currentFields = F.collectFields(document);
     const currentButton = F.findSubmitButton(document, currentFields, { includeDisabled: true });
@@ -1271,8 +1295,9 @@
       if (scoring) await scoreJob(seq);
     } catch (err: any) {
       if (seq !== jobSeq) return;
-      // A page that turned out not to describe a job (422) stays quiet unless the user asked.
-      if (err?.status === 422 && !fresh) return dropJob();
+      // A page that turned out not to describe a job (422), or an older server without job-check (404),
+      // stays quiet unless the user explicitly asked to check this page.
+      if ((err?.status === 422 || err?.status === 404) && !fresh) return dropJob();
       job = { ...job, status: "error", error: J.errorText(err) };
       panel.jobChanged();
     }

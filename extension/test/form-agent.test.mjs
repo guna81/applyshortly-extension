@@ -987,3 +987,46 @@ test("already_applied ends the run with status already_applied and preserves its
   assert.equal(plan.status, "already_applied");
   assert.equal(plan.message, "The site confirms you have already applied to this role.");
 });
+
+test("ask_user preserves optional choices array and deliver records formatted writes and uploads in filled", async () => {
+  const { request } = scripted({
+    tool_calls: [{ name: "ask_user", arguments: { ref: "e1", question: "Comfort level?", choices: ["Not comfortable", "Expert", "Expert"], notes: [] } }],
+  });
+  const step = make(request);
+  const obs = observation([
+    { ref: "e1", role: "textbox", name: "Comfort level", required: true, value: "" },
+    { ref: "e2", role: "textbox", name: "Expected CTC", required: true, value: "" },
+    { ref: "e3", role: "file", name: "Resume", required: true, value: "" },
+  ]);
+  const asked = await step(body(obs));
+  assert.equal(asked.status, "ask_user");
+  assert.deepEqual(asked.question.choices, ["Not comfortable", "Expert"]);
+
+  const { request: req2 } = scripted(
+    { tool_calls: [
+      { name: "type_text", arguments: { ref: "e2", text: "2200000" } },
+      { name: "upload", arguments: { ref: "e3", file: "resume" } },
+    ] },
+    { tool_calls: [{ name: "done", arguments: { summary: "Done." } }] },
+  );
+  const step2 = formAgent({}, { ...profile, has_resume_file: true, resume_url: "/api/resume" }, { title: "Engineer", company_name: "Acme", location: "Berlin", description: "Build things." }, req2, undefined, true, undefined, { vision: false });
+  const obs2 = observation([
+    { ref: "e2", role: "textbox", name: "Expected CTC", required: true, value: "" },
+    { ref: "e3", role: "file", name: "Resume", required: true, value: "" },
+  ]);
+  const act = await step2(body(obs2));
+  const after = observation([
+    { ref: "e2", role: "textbox", name: "Expected CTC", required: true, value: "22,00,000" },
+    { ref: "e3", role: "file", name: "Resume", required: true, value: "resume.pdf" },
+  ], { observation_id: "obs-2" });
+  const done = await step2(body(after, {
+    results: [
+      { index: 0, command_id: act.actions[0].command_id, ok: true, result: { verified: false, changed: true, committed: "22,00,000" } },
+      { index: 1, command_id: act.actions[1].command_id, ok: true, result: { value: "resume.pdf" } },
+    ],
+  }));
+  assert.deepEqual(done.filled.map((f) => [f.label, f.value]).sort(), [
+    ["Expected CTC", "22,00,000"],
+    ["Resume", "resume.pdf"],
+  ]);
+});

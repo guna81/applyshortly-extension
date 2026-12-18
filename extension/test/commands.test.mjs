@@ -374,6 +374,16 @@ test("readinessOf: a one-frame page reports nothing as framed and bounds the mis
   assert.equal(readiness.missing.length, 30);
 });
 
+test("readinessOf: reports hasSubmit only when a top-frame submit_like control is present", () => {
+  const refs = new Map([["0.1", { frame: { isTop: true } }], ["1.1", { frame: { isTop: false } }]]);
+  assert.deepEqual(readinessOf({ elements: [{ ref: "0.1", role: "button", name: "Submit application", submit_like: true }] }, refs), {
+    total: 0, framed: 0, missing: [], hasSubmit: true,
+  });
+  assert.deepEqual(readinessOf({ elements: [{ ref: "1.1", role: "button", name: "Submit application", submit_like: true }] }, refs), {
+    total: 0, framed: 0, missing: [],
+  });
+});
+
 test("scanFields: button-choice pairs, switches and sliders are fields the review can find unanswered", () => {
   const { fields, missing } = scanFields({ elements: [
     { ref: "1", role: "button", name: "Yes", group: "Need sponsorship?", required: true, pressed: false },
@@ -401,4 +411,30 @@ test("options with a query returns only the matching entries of a long list", as
   assert.deepEqual(found.options, ["India (+91)"]);
   assert.equal(found.matches, 1);
   assert.deepEqual((await runner.options({ ref, query: "United States" })).options, ["United States (+1)"]);
+});
+
+test("readiness preserves the question label and flags a filled field with a validation error", () => {
+  const longLabel = "Do you require sponsorship by an employer for your right to work in your current location?";
+  assert.deepEqual(readinessOf({ elements: [
+    { ref: "1", role: "textbox", name: longLabel, required: true, value: "" },
+    { ref: "2", role: "textbox", name: "Mobile", required: false, value: "555 010 0199", invalid: true },
+  ] }, new Map()).missing, [
+    { name: longLabel, role: "textbox", framed: false },
+    { name: "Mobile", role: "textbox", framed: false, invalid: true },
+  ]);
+});
+
+test("scanFields sets answered to false for bare phone prefixes, invalid values, and dropdown placeholders", () => {
+  const { fields } = scanFields({ elements: [
+    { ref: "1", role: "textbox", name: "Phone", input_type: "tel", required: false, value: "+91" },
+    { ref: "2", role: "select", name: "Experience", required: false, value: "Select..." },
+    { ref: "3", role: "combobox", name: "Country", required: false, value: "--" },
+    { ref: "4", role: "textbox", name: "Email", required: false, value: "bad", invalid: true },
+    { ref: "5", role: "textbox", name: "Full name", required: true, value: "Ada Lovelace" },
+    { ref: "6", role: "select", name: "Gender", required: false, value: "Female" },
+  ] });
+  assert.deepEqual(
+    fields.map((f) => [f.name, f.answered]),
+    [["Phone", false], ["Experience", false], ["Country", false], ["Email", false], ["Full name", true], ["Gender", true]],
+  );
 });

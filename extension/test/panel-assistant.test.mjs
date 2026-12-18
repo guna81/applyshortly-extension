@@ -682,7 +682,7 @@ test("the Submit button is enabled only when it would submit, and says why not",
   };
   const ready = await submitButton(panelPage(() => ({}), { form: AUTO_FORM, app: { title: "Engineer", status: "ready_for_review" } }));
   assert.equal(ready.disabled, false);
-  assert.match(ready.title, /countdown/);
+  assert.equal(ready.title, "Clicks the form's Submit button for you.");
 
   const unconfirmed = await submitButton(panelPage(() => ({}), { form: AUTO_FORM, app: { title: "Engineer", status: "submission_unconfirmed" } }));
   assert.equal(unconfirmed.disabled, true);
@@ -691,6 +691,17 @@ test("the Submit button is enabled only when it would submit, and says why not",
   const incomplete = await submitButton(panelPage(() => ({}), { form: AUTO_FORM.replace("Full name", "Favourite colour") }));
   assert.equal(incomplete.disabled, true);
   assert.equal(incomplete.title, "Not ready: 1 required field still needs you.");
+});
+
+test("clicking the panel Submit button submits immediately without a countdown", async () => {
+  const page = panelPage(() => ({}), { form: AUTO_FORM });
+  const submits = watchSubmits(page);
+  page.start();
+  const submit = await until(() => [...(page.shadow()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Submit" && !b.disabled), "Submit");
+  submit.click();
+  await until(() => submits.length === 1, "immediate submit");
+  assert.doesNotMatch(page.shadow()?.textContent ?? "", /Submitting in/);
+  assert.equal(page.sent.filter((m) => m.type === "report" && m.event.event === "submission_attempted").length, 1);
 });
 
 test("Submit sits at the bottom of the panel, disabled until every answer is in", async () => {
@@ -1351,6 +1362,23 @@ test('a receipt in a plain paragraph confirms the attempt, like any site that sk
   page.win.close();
 });
 
+test('a "job application was received" receipt or standalone "Application Submitted!" heading confirms the attempt', async () => {
+  for (const html of [
+    '<p>Your job application was received and is being processed.</p>',
+    '<h1>Application Submitted!</h1>',
+  ]) {
+    const page = panelPage(() => ({}), { form: '<label for="name">Full name</label><input id="name" required><button type="button">Submit</button>' });
+    page.start();
+    await until(() => page.sent.find((m) => m.event?.event === 'filled'), 'fill');
+    page.win.document.querySelector('button').click();
+    await until(() => page.sent.find((m) => m.event?.event === 'submission_attempted'), 'attempt');
+    page.win.document.body.innerHTML = html;
+    await until(() => page.sent.find((m) => m.event?.event === 'submitted'), `confirmation for ${html}`);
+    assert.equal(page.sent.filter((m) => m.event?.event === 'submitted').length, 1);
+    page.win.close();
+  }
+});
+
 test('moving to the site\'s own thank-you page confirms the attempt; a job path that merely contains the word does not', async () => {
   const page = panelPage(() => ({}), { form: '<label for="name">Full name</label><input id="name" required><button type="button">Submit</button>' });
   page.start();
@@ -1686,6 +1714,24 @@ test("a finished run whose form is inside a frame is not auto-submitted and name
   page.win.close();
 });
 
+test("a finished run on a read-only review step with a Submit button is not blocked as 'no form fields'", async () => {
+  const page = panelPage(() => ({}), { form: STEP_FORM });
+  try {
+    page.start();
+    await until(() => page.sent.find((m) => m.type === "agentStart"), "agent handoff");
+    page.win.document.querySelector("form").innerHTML = '<div role="dialog" aria-modal="true"><p>Review your application</p><button type="button">Submit application</button></div>';
+    page.message({ type: "agentUpdate", status: "ready", appId: 5, autoSubmit: false, captchaPending: false,
+      message: "Please review your application and submit it when ready.",
+      readiness: { total: 0, framed: 0, missing: [], hasSubmit: true } });
+    await until(() => /Please review your application/.test(page.shadow()?.textContent ?? ""), "ready message");
+    const text = page.shadow().textContent;
+    assert.doesNotMatch(text, /No form fields found/);
+    const submitBtn = [...page.shadow().querySelectorAll("button")].find((b) => b.textContent.trim() === "Submit");
+    assert.ok(submitBtn, "Submit button rendered");
+    assert.equal(submitBtn.disabled, false, "Submit button enabled on read-only review step");
+  } finally { page.win.close(); }
+});
+
 test("a filled application with pending CAPTCHA stays for final user verification", async () => {
   const page = panelPage(() => ({}), { form: STEP_FORM });
   page.start();
@@ -1750,6 +1796,29 @@ for (const confirmed of [true, false]) {
     page.win.close();
   });
 }
+
+test("AI submit check re-runs after a later DOM update when the initial check was skipped", async () => {
+  const receipt = "Thank you — our talent team will review your details shortly.";
+  const page = panelPage(() => ({}), { form: '<label>Full name<input required></label><button type="button">Submit</button>' });
+  const realTimeout = page.win.setTimeout.bind(page.win);
+  page.win.setTimeout = (fn, ms, ...args) => realTimeout(fn, ms === 6000 ? 20 : ms, ...args);
+  let calls = 0;
+  page.handlers.submitCheck = (msg) => {
+    calls += 1;
+    if (!msg.afterText.includes("talent team")) return null;
+    return { confirmed: true, verdict: "submitted", evidence: receipt };
+  };
+  page.start();
+  await until(() => page.sent.find((m) => m.event?.event === "filled"), "fill");
+  page.win.document.querySelector("button").click();
+  await until(() => page.sent.find((m) => m.event?.event === "submission_attempted"), "attempt");
+  await until(() => calls === 1, "initial skipped check");
+  assert.equal(page.sent.some((m) => m.event?.event === "submitted"), false);
+  page.win.document.body.insertAdjacentHTML("beforeend", `<p>${receipt}</p>`);
+  await until(() => page.sent.find((m) => m.event?.event === "submitted"), "confirmed after delayed receipt");
+  assert.equal(calls, 2);
+  page.win.close();
+});
 
 
 test("an unavailable agent leaves the form untouched instead of running rules", async () => {
@@ -2616,5 +2685,37 @@ test("the Apply button comes back when the site replaces its whole <html> (React
   doc.replaceChild(fresh, doc.documentElement);
   assert.equal(doc.querySelector("jobhunt-autofill-panel"), null, "the site dropped the host");
   await until(() => doc.querySelector("jobhunt-autofill-panel") && page.shadow()?.querySelector(".launcher-go"), "launcher re-attached");
+  page.win.close();
+});
+
+test("account setup notices hide Fill this form and run options until ready", async () => {
+  const form = `<form><label for="n">Full name</label><input id="n"><label for="e">Email</label><input id="e" type="email">
+    <label for="r">Resume</label><input id="r" type="file"><button type="submit">Submit application</button></form>`;
+  const page = panelPage(() => null, { url: "https://acme.example/careers/1/apply", form });
+  page.handlers.panelStatus = () => ({ configured: false, connected: false });
+  page.message({ type: "toggleSidebar" });
+  await until(() => /Connect to your ApplyShortly account/.test(page.shadow()?.textContent ?? ""), "connect notice");
+  assert.equal([...page.shadow().querySelectorAll("button")].some((b) => b.textContent === "Set up now"), true);
+  assert.equal(page.shadow().querySelector(".act-go"), null, "hides Fill this form when not configured");
+  assert.equal(page.shadow().querySelector(".opts"), null, "hides run options when not configured");
+
+  page.handlers.panelStatus = () => ({ configured: true, connected: true, dataNotice: false, hasProfile: true });
+  page.message({ type: "toggleSidebar" }); // close
+  page.message({ type: "toggleSidebar" }); // reopen to refresh panelStatus
+  await until(() => /Agree to how ApplyShortly uses page data/.test(page.shadow()?.textContent ?? ""), "data notice");
+  assert.equal(page.shadow().querySelector(".act-go"), null, "hides Fill this form before data notice");
+  assert.equal(page.shadow().querySelector(".opts"), null, "hides run options before data notice");
+
+  page.handlers.panelStatus = () => ({ configured: true, connected: true, dataNotice: true, hasProfile: false });
+  page.message({ type: "toggleSidebar" });
+  page.message({ type: "toggleSidebar" });
+  await until(() => /Set up your profile first/.test(page.shadow()?.textContent ?? ""), "profile notice");
+  assert.equal(page.shadow().querySelector(".act-go"), null, "hides Fill this form without profile");
+
+  page.handlers.panelStatus = () => ({ configured: true, connected: true, dataNotice: true, hasProfile: true });
+  page.message({ type: "toggleSidebar" });
+  page.message({ type: "toggleSidebar" });
+  await until(() => page.shadow()?.querySelector(".act-go"), "Fill this form shown once ready");
+  assert.ok(page.shadow().querySelector(".opts"), "run options shown once ready");
   page.win.close();
 });

@@ -1362,6 +1362,21 @@ test("execute marks model-driven formatted writes as changed (not failed), while
   assert.deepEqual(dropped, { matched: "~5 years", committed: "", verified: false });
 });
 
+test("execute does not verify an echoed value when the page rejects it", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([]) });
+  const baseCall = driver.call.bind(driver);
+  driver.call = async (frame, name, ...args) => {
+    if (name === "state") return { value: "5550100199", invalid: true, error: "Please enter a valid Mobile." };
+    if (name === "pickerOpen") return false;
+    return baseCall(frame, name, ...args);
+  };
+  const refs = new Map([["0.1", { frame: TOP, local: "1", role: "textbox" }]]);
+  const action = { type: "type", ref: "0.1", text: "5550100199", command_id: "c1" };
+  assert.deepEqual(await execute(driver, refs, [TOP], action, async () => null, true), {
+    matched: "5550100199", verified: false, error: "Please enter a valid Mobile.",
+  });
+});
+
 test("ProgressGuard keeps a failed action's field even if it mutated the DOM, and clears it after a succeeding state change", () => {
   const guard = new ProgressGuard();
   const s1 = frameObs([{ role: "textbox", name: "Current Location", value: "" }]);
@@ -1745,4 +1760,48 @@ test("a run that ends without an outcome is reported once, with why", async () =
   ready.stop();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(reports, [["stopped", "tab_closed"], ["stopped", "cancelled"], ["stopped", "agent_gave_up"]]);
+});
+
+test("observeTab caches driver.offset once per frame and execute wait honors action.ms", async () => {
+  let offsetCalls = 0;
+  const driver = new FakeDriver({
+    top: () => frameObs([
+      { ref: "1", role: "textbox", name: "A", bounds: [1, 2, 100, 20] },
+      { ref: "2", role: "textbox", name: "B", bounds: [1, 30, 100, 20] },
+      { ref: "3", role: "textbox", name: "C", bounds: [1, 60, 100, 20] },
+    ]),
+  });
+  driver.offset = async () => { offsetCalls += 1; return { x: 10, y: 20 }; };
+  const { observation } = await observeTab(driver, { extended: true });
+  assert.equal(offsetCalls, 1);
+  assert.deepEqual(observation.elements[0].bounds, [11, 22, 100, 20]);
+
+  const started = Date.now();
+  await execute(driver, new Map(), [TOP], { type: "wait", ms: 20 }, async () => null);
+  assert.ok(Date.now() - started < 1000, "wait should honor short action.ms instead of sleeping 4000ms");
+});
+
+test("questionChoices reads already-expanded controls without clicking first, including custom textboxes", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([
+    { ref: "1", role: "textbox", name: "LLM comfort", expanded: true },
+  ]) });
+  driver.shown = ["Not comfortable", "Expert"];
+  const { observation, refs, frames } = await observeTab(driver);
+  const got = await questionChoices(driver, refs, frames, observation, { kind: "question", text: "?", ref: "0.1" });
+  assert.deepEqual(got, ["Not comfortable", "Expert"]);
+  assert.deepEqual(driver.calls.filter((c) => c[0] === "click"), []);
+});
+
+test("execute verifies rule-based formatted numeric writes via holdsTyped", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([]) });
+  const baseCall = driver.call.bind(driver);
+  driver.call = async (frame, name, ...args) => {
+    if (name === "committedValue") return "22,00,000";
+    if (name === "pickerOpen") return false;
+    return baseCall(frame, name, ...args);
+  };
+  const refs = new Map([["0.1", { frame: TOP, local: "1", role: "textbox" }]]);
+  const res = await execute(driver, refs, [TOP], { type: "type", ref: "0.1", text: "2200000", command_id: "c1" }, async () => null, false);
+  assert.equal(res.verified, true);
+  assert.equal(res.committed, "22,00,000");
 });

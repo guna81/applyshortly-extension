@@ -248,6 +248,28 @@ test("with the setting off, the popup's check opens the card for this page only"
   page.win.close();
 });
 
+test("a 404 from an older server stays quiet on auto-check and shows a clear message on manual check", async () => {
+  const page = jobPage();
+  page.handlers.jobCheck = () => {
+    const err = new Error("Not Found");
+    err.status = 404;
+    throw err;
+  };
+  await until(() => page.sent.some((m) => m.type === "jobCheck"), "auto-check sent");
+  await tick(50);
+  // Opening the sidebar after a 404 auto-check should not show a "Not Found" banner.
+  page.message({ type: "toggleSidebar" });
+  const side = await until(() => page.shadow()?.querySelector(".p.side"), "sidebar");
+  assert.equal(side.querySelector(".jc-err"), null);
+
+  // Asking to check manually explains why instead of showing raw "Not Found" with Try again.
+  page.message({ type: "jobCheckNow" });
+  const errBox = await until(() => page.shadow()?.querySelector(".jc-err"), "manual check error");
+  assert.match(errBox.textContent, /isn't available on this ApplyShortly server yet/i);
+  assert.equal(errBox.querySelector("button"), null);
+  page.win.close();
+});
+
 test("during a run, a question marks the Chat tab while Tailor is open, and a folded sidebar reopens on Chat", async () => {
   const dom = new JSDOM("<!doctype html><body><h1>Apply</h1></body>", {
     url: "https://boards.greenhouse.io/initrode/jobs/42/apply", runScripts: "outside-only", pretendToBeVisual: true,
@@ -306,5 +328,60 @@ test("during a run, a question marks the Chat tab while Tailor is open, and a fo
   panel.agent(true);
   assert.ok(shadow()?.querySelector(".p.side"));
   assert.equal(selected(), "chat");
+  win.close();
+});
+
+test("a tracked job page with no form centers a status pill, title/company fallback, and stacked actions", async () => {
+  const dom = new JSDOM("<!doctype html><head><title>Eton Technologies Private Limited</title></head><body><h1>Careers</h1></body>", {
+    url: "https://eton.example/jobs/9", runScripts: "outside-only", pretendToBeVisual: true,
+  });
+  const win = dom.window;
+  win.CSS = { escape: (s) => String(s) };
+  win.Element.prototype.getClientRects = () => [{}];
+  const attach = win.Element.prototype.attachShadow;
+  win.Element.prototype.attachShadow = function () { return attach.call(this, { mode: "open" }); };
+  win.chrome = {
+    runtime: { id: "fixture", sendMessage: async () => ({}) },
+    storage: { onChanged: { addListener() {} }, local: { get: async () => ({}), set: async () => {} } },
+  };
+  for (const name of ["shared/ui/panel-model.js", "shared/ui/job-card.js", "shared/ui/panel-view.js"]) win.eval(src(name));
+  const sent = [];
+  let launched = 0;
+  let checked = 0;
+  const panel = win.JobHuntPanelView.create({
+    state: null, agent: null, job: null, chat: { lines: [], draft: "", pending: false },
+    submittedReported: false, AUTO_APPLY_DELAY_S: 8,
+    send: async (m) => {
+      sent.push(m);
+      if (m.type === "panelStatus") {
+        return {
+          configured: true, connected: true, dataNotice: true, hasProfile: true,
+          app: { id: 9, title: "Senior Backend Engineer", company_name: "Eton Technologies Private Limited", status: "queued" },
+        };
+      }
+      return {};
+    },
+    launch: () => { launched++; },
+    jobAct: (kind) => { if (kind === "check") checked++; },
+    formDetected: () => false,
+    run() {}, agentControl() {}, askAssistant() {}, autoApply() {}, markSubmitted() {}, outlineTarget: (f) => f.el,
+  });
+  const shadow = () => win.document.querySelector("jobhunt-autofill-panel")?.shadowRoot;
+  await panel.restore();
+  panel.openSidebar();
+  const pill = await until(() => shadow()?.querySelector(".pre-pill"), "tracked status pill");
+  assert.equal(pill.textContent, "In ApplyShortly · Queued");
+  assert.ok(shadow().querySelector(".body.prefill"));
+  assert.equal(shadow().querySelector(".h .t b").textContent, "Senior Backend Engineer");
+  assert.equal(shadow().querySelector(".h .t small").textContent, "Eton Technologies Private Limited");
+  const buttons = [...shadow().querySelectorAll(".pre-acts button")];
+  assert.deepEqual(buttons.map((b) => b.textContent), ["Check my match for this page", "Fill this page anyway", "Open in ApplyShortly"]);
+  assert.ok(buttons[0].classList.contains("primary"));
+  buttons[0].click();
+  buttons[1].click();
+  buttons[2].click();
+  assert.equal(checked, 1);
+  assert.equal(launched, 1);
+  assert.ok(sent.some((m) => m.type === "openApplications"));
   win.close();
 });

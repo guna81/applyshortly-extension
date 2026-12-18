@@ -211,27 +211,8 @@
   const ATTACHED_FILE = /^[^\\/\n]{1,200}\.(?:pdf|docx?|rtf|txt|odt|pages)$/i;
   const REMOVE_FILE = /^(?:remove|delete|clear)\b/i;
 
-  // Some ATSs keep an empty replacement input after an upload (including after a
-  // reload). Only use attachment evidence inside this input's own upload area.
-  function uploadedFileName(input) {
-    if (input.files?.length) return input.files[0].name;
-    for (let area = input.parentElement, depth = 0; area && depth < 5; area = area.parentElement, depth++) {
-      if (area.matches('form, body, html') || area.querySelectorAll('input[type=file]').length !== 1 ||
-          area.querySelector('input:not([type=file]):not([type=hidden]), textarea, select')) break;
-      const replacement = [...area.querySelectorAll('button, [role="button"], label, a')]
-        .some((node) => isVisible(node, false) && /^(?:replace\s+file|remove\b|delete\b|clear\b)/i.test(clean(node.textContent || node.getAttribute('aria-label') || '')));
-      if (!replacement) continue;
-      // A node's own text: the file name can sit beside a child icon or remove button (Zoho Recruit's attachment list).
-      const ownText = (node) => clean(node.children.length
-        ? [...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent).join(' ')
-        : node.textContent);
-      const names = [...area.querySelectorAll('span, a, p, div')]
-        .filter((node) => isVisible(node, false))
-        .map(ownText).filter((name) => ATTACHED_FILE.test(name));
-      if (new Set(names).size === 1) return names[0];
-    }
-    return '';
-  }
+  // Some ATSs keep an empty replacement input after an upload; delegate to dom.ts so agent and panel agree.
+  const uploadedFileName = (input) => F.uploadedFileName(input);
 
   /**
    * An upload whose input the site took away once the file was attached: Greenhouse replaces
@@ -592,7 +573,7 @@
       // Only a checkable control has a checked state; a combobox or button reporting checked:false reads as an unanswered choice.
       ...(["radio", "checkbox"].includes(role) ? { checked: el.checked ?? (el.getAttribute("aria-checked") === "true") } : {}),
       required: Boolean(el.required) || el.getAttribute("aria-required") === "true",
-      invalid: el.getAttribute("aria-invalid") === "true",
+      ...invalidInfo({ el, kind: el.matches('input:not([type="radio"], [type="checkbox"]), textarea') ? "text" : undefined }),
       submit_like: el.type === "submit" || FINAL.test(name || ""),
     });
   }
@@ -1061,7 +1042,10 @@
     const input = el.matches("input[type=file]") ? el : el.querySelector?.("input[type=file]");
     if (input) {
       F.attachFile(input, file);
-      return { ok: Boolean(input.files?.length), value: name };
+      if (!uploadedFileName(input)) {
+        await new Promise((resolve) => win.setTimeout(resolve, 100));
+      }
+      return { ok: Boolean(uploadedFileName(input)), value: name };
     }
     const dt = new win.DataTransfer();
     dt.items.add(file);
@@ -1108,10 +1092,10 @@
     for (const attr of ["aria-pressed", "aria-checked", "aria-selected"]) {
       if (el.hasAttribute(attr) && !el.matches("input, select, textarea")) return { checked: el.getAttribute(attr) === "true" };
     }
-    if (el.matches("input[type=file]")) return { value: el.files?.[0]?.name ?? "" };
+    if (el.matches("input[type=file]")) return { value: uploadedFileName(el) };
     if (el.tagName === "SELECT") return { value: clean(el.options[el.selectedIndex]?.text) };
     if (el.isContentEditable) return { value: clean(el.textContent) };
-    return { value: el.value ?? clean(el.textContent), invalid: el.getAttribute("aria-invalid") === "true" };
+    return { value: el.value ?? clean(el.textContent), ...invalidInfo({ el, kind: "text" }) };
   }
 
   /**
@@ -1134,7 +1118,7 @@
     if (!field) return widgetOnly ? shownChoice(el) : rich ? clean(el.textContent) : el.value ?? el.getAttribute("aria-valuetext") ?? (shownChoice(el) || null);
     if (field.kind === "select") return field.phoneFor ? F.countryText(field) : F.isEmpty(field) ? "" : clean(el.options[el.selectedIndex]?.text);
     if (field.kind === "dropdown") return clip(field.phoneFor ? F.countryText(field) : F.dropdownValue(field, { widgetOnly }), 2000);
-    if (field.kind === "text" && el.matches?.('input[role="combobox"]')) {
+    if (field.kind === "text" && el.matches?.("input")) {
       const picked = F.widgetPick(el);
       return widgetOnly ? picked : el.value || picked;
     }
