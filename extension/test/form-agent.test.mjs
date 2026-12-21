@@ -1087,6 +1087,13 @@ test("a declined required radio group counts as asked whichever option the quest
   assert.equal(plan.status, "ready_for_review");
 });
 
+test("the agent is told to finish only on the form's last step", async () => {
+  const { request, seen } = scripted({ tool_calls: [call("done", { summary: "ready" })] });
+  await make(request)(body(observation([el("e1", "textbox", "Name", { value: "Asha" })])));
+  assert.match(seen[0].messages[0].content, /done belongs on the last one/);
+  assert.match(seen[0].messages[0].content, /Call done earlier only when a required field left for the user keeps the form from moving on/);
+});
+
 test("system prompt tells the agent to include all earlier silent first-pass writes in its fill summary", async () => {
   const { request, seen } = scripted({ tool_calls: [call("done", { summary: "Done." })] });
   await make(request)(body(observation([el("e1", "textbox", "First name", { value: "Guna" })])));

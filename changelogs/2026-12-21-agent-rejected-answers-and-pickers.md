@@ -15,6 +15,9 @@
   - `extension/src/agent-based/form-agent.ts`: the next step tells the agent about that text.
   - `extension/src/agent-based/agent-prompt.ts`, `extension/src/agent-based/tools.ts`: one `select_option` per item, never one comma-separated text.
   - Checked live: the required skills field on a Zoho Recruit form is filled in every run since the change.
+- The agent finishes only on the form's last step
+  - `extension/src/agent-based/agent-prompt.ts`, `extension/src/agent-based/tools.ts`: while a button leads to a further step, the agent clicks it, also when only an optional field is left. It stops earlier only when a required field left for the user blocks the form.
+  - Checked with a real model on the multi-step LinkedIn practice page, where the agent had stopped at step 2 of 6.
 
 ## Tests
 
