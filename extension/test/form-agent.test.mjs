@@ -883,6 +883,31 @@ test("after a select that matched no suggestion leaves its search text, picking 
   assert.equal(second.actions[0].text, "Austin, TX, USA");
 });
 
+test("after one skip, done refused for a second unasked field says to ask for it with ask_user, not in text", async () => {
+  // An in-app batch skips two required questions; the agent only hears about the one it asked. The other is
+  // delivered when it asks, so the refusal has to send it to ask_user: a text-only reply pauses the run.
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "Do you consent to AI evaluation?", ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please answer both questions on the page.", declined: ["e1", "e2"] })] },
+    { tool_calls: [call("ask_user", { question: "Do you require sponsorship?", ref: "e2" })] },
+    { tool_calls: [call("done", { summary: "Please answer both questions on the page." })] },
+  );
+  const step = make(request);
+  const obs = observation([el("e1", "textbox", "AI consent"), el("e2", "textbox", "Sponsorship")]);
+  await step(body(obs));
+  const second = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { skip_question: true }));
+  const refusal = seen[2].look.results.at(-1).content;
+  assert.match(refusal, /Required fields are still unanswered.*Sponsorship/);
+  assert.doesNotMatch(refusal, /AI consent/, "the skipped field is settled");
+  assert.match(refusal, /not been asked about.*Sponsorship.*call ask_user now/s);
+  assert.match(refusal, /text-only reply pauses the run/);
+  assert.equal(second.status, "ask_user");
+  assert.equal(second.question.ref, "e2");
+  const last = await step(body(observation(obs.elements, { observation_id: "obs-3" }), { skip_question: true }));
+  assert.equal(last.status, "ready_for_review");
+  assert.deepEqual(last.unresolved.map((u) => u.label), ["AI consent", "Sponsorship"]);
+});
+
 test("done cannot leave a required field the user was never asked about", async () => {
   const { request, seen } = scripted(
     { tool_calls: [call("done", { summary: "Please answer it on the page.", declined: ["e1"] })] },
@@ -904,6 +929,70 @@ test("a declined required field still counts as asked when the page renumbered i
   const plan = await step(body(moved, { user_reply: "Please skip this question and move on." }));
   assert.equal(plan.status, "ready_for_review");
   assert.deepEqual(plan.unresolved.filter((f) => f.required), [{ label: "Current employer", required: true }]);
+});
+
+test("the user can be asked again when the page rejects the answer they gave, and the field can be handed over", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "What mobile number should I use?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "12345" })] },
+    { tool_calls: [call("ask_user", { question: "The page rejected 12345. What other number can I use?", ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please correct Mobile on the page." })] },
+    { tool_calls: [call("done", { summary: "Please correct Mobile on the page.", declined: ["e1"] })] },
+  );
+  const step = make(request);
+  await step(body(observation([el("e1", "textbox", "Mobile")])));
+  const write = await step(body(observation([el("e1", "textbox", "Mobile")], { observation_id: "obs-2" }), { user_reply: "12345" }));
+  assert.equal(write.status, "continue");
+  const rejected = (id) => observation([el("e1", "textbox", "Mobile", { value: "12345", invalid: true, error: "Please enter a valid Mobile." })], { observation_id: id });
+  const again = await step(body(rejected("obs-3")));
+  assert.equal(again.status, "ask_user");
+  assert.match(again.question.text, /other number/);
+  const plan = await step(body(rejected("obs-4"), { user_reply: "That is my only number." }));
+  assert.equal(plan.status, "ready_for_review");
+  assert.match(seen.at(-1).look.results[0].content, /page still rejects the user's answer.*declined/);
+  assert.deepEqual(plan.unresolved.filter((f) => f.required).map((f) => f.label), ["Mobile"]);
+});
+
+test("a replacement for a rejected value is asked for once: if that is rejected too, the field goes to the user", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "The page rejected your saved number. What number should I use?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "12345" })] },
+    { tool_calls: [call("ask_user", { question: "Still rejected. Any other number?", ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please correct Mobile on the page.", declined: ["e1"] })] },
+  );
+  const step = make(request);
+  const rejected = (id, value) => observation([el("e1", "textbox", "Mobile", { value, invalid: true, error: "Please enter a valid Mobile." })], { observation_id: id });
+  await step(body(rejected("obs-1", "555")));
+  await step(body(rejected("obs-2", "555"), { user_reply: "12345" }));
+  const plan = await step(body(rejected("obs-3", "12345")));
+  assert.match(seen.at(-1).look.results[0].content, /rejects the replacement the user gave.*declined/);
+  assert.equal(plan.status, "ready_for_review");
+  assert.deepEqual(plan.unresolved.filter((f) => f.required).map((f) => f.label), ["Mobile"]);
+});
+
+test("a required field the user left blank on the page can be asked about, and their answer typed", async () => {
+  const { request } = scripted(
+    { tool_calls: [call("ask_user", { question: "Which skills should I add?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "Python" })] },
+  );
+  const step = make(request);
+  const blank = (id) => observation([el("e1", "textbox", "Skill Set", { user_edited: true })], { observation_id: id });
+  assert.equal((await step(body(blank("obs-1")))).status, "ask_user");
+  const plan = await step(body(blank("obs-2"), { user_reply: "Python" }));
+  assert.equal(plan.status, "continue");
+  assert.equal(plan.actions[0].text, "Python");
+});
+
+test("an answer the page accepts is not asked for again", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "What mobile number should I use?", ref: "e1" })] },
+    { tool_calls: [call("ask_user", { question: "Which number, again?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "12345" })] },
+  );
+  const step = make(request);
+  await step(body(observation([el("e1", "textbox", "Mobile")])));
+  await step(body(observation([el("e1", "textbox", "Mobile")], { observation_id: "obs-2" }), { user_reply: "12345" }));
+  assert.match(seen.at(-1).look.results[0].content, /already answered this/);
 });
 
 test("a declined required radio group counts as asked whichever option the question pointed at", async () => {

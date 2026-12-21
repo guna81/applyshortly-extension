@@ -833,6 +833,26 @@ test("a dropdown with no match is closed with Escape only when its own list is o
   assert.deepEqual(driver.calls.filter((c) => c[0] === "press"), [["press", "Escape"]]);
 });
 
+test("a model pick takes the single suggestion a search narrowed a role-less list to, and only an exact one", async () => {
+  class Single extends FakeDriver {
+    async call(frame, name, ...args) {
+      if (name === "matchOption") return { ok: false, options: [] };
+      if (name === "scrollOptions") return false;
+      if (name === "typedSuggestion") return args[1] === "FastAPI" ? { ok: true, ref: "only", text: "FastAPI" } : { ok: false };
+      if (name === "box" && args[0] === "only") this.committed = "FastAPI";
+      return super.call(frame, name, ...args);
+    }
+  }
+  const pick = async (text) => {
+    const driver = new Single({ top: () => frameObs([{ ref: "1", role: "textbox", name: "Skill Set" }]) });
+    driver.committed = "";
+    const { refs, frames } = await observeTab(driver);
+    return execute(driver, refs, frames, { type: "select", ref: "0.1", text, command_id: "c1" }, async () => null, true);
+  };
+  assert.deepEqual(await pick("FastAPI"), { matched: "FastAPI", committed: "FastAPI", verified: true });
+  await assert.rejects(pick("Fast"), /No option matches "Fast"/);
+});
+
 test("select retries once when the first open shows no options, and opens the list again if it closed", async () => {
   class Slow extends FakeDriver {
     asked = 0;
@@ -1258,6 +1278,33 @@ test('reading picker choices clears only an uncommitted filter, preserving selec
     const choices = await questionChoices(driver, refs, [TOP], { elements: [{ ref: 'picker', role: 'combobox', value: 'A committed category' }] }, { ref: 'picker' });
     assert.deepEqual(choices, ['General category', 'Other']);
     assert.equal(driver.calls.some(([name, key]) => name === 'press' && key === 'Backspace'), Boolean(query));
+  }
+});
+
+test("reading picker choices marks its own clicks and keys as the agent's, so the field is not locked as edited by the user", async () => {
+  // The page records trusted input outside this window as the user's own edit. Clearing a search that matched
+  // nothing used to lock a blank Location: the agent could neither ask about it nor fill it.
+  for (const expanded of [false, true]) {
+    let typed = "Austin, Texas, United States";
+    let executing = false;
+    let listOpen = expanded;
+    const outside = [];
+    const driver = new FakeDriver({ top: () => frameObs([]) });
+    const baseCall = driver.call.bind(driver);
+    driver.call = async (frame, name, ...args) => {
+      if (name === "executionState") { executing = args[0]; return; }
+      if (name === "typedText") return typed;
+      if (name === "pickerOpen") return listOpen;
+      if (name === "shownChoices") return expanded || !typed ? ["Austin, TX, USA"] : [];
+      return baseCall(frame, name, ...args);
+    };
+    driver.click = async () => { listOpen = true; if (!executing) outside.push("click"); };
+    driver.press = async (key) => { if (key === "Backspace") typed = ""; if (!executing) outside.push(key); };
+    const refs = new Map([["location", { frame: TOP, local: "1" }]]);
+    const choices = await questionChoices(driver, refs, [TOP], { elements: [{ ref: "location", role: "combobox", name: "Location", value: "", expanded }] }, { ref: "location" });
+    assert.deepEqual(choices, ["Austin, TX, USA"]);
+    assert.deepEqual(outside, []);
+    assert.equal(executing, false, "the user's own edits are tracked again afterwards");
   }
 });
 

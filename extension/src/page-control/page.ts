@@ -13,13 +13,22 @@
     return matches.length === 1 ? matches[0] : null;
   };
 
-  const userEdited = new WeakSet();
-  let executing = false;
-  const trackEdit = (event) => {
-    if (!executing && event.isTrusted && event.target?.nodeType === 1) userEdited.add(event.target);
-  };
-  document.addEventListener("input", trackEdit, true);
-  document.addEventListener("change", trackEdit, true);
+  // Kept on the document, not in this copy of the script: the driver loads the script again whenever any frame navigates
+  // (a CAPTCHA widget, say). A copy with its own state took the agent's typing for the user's edit, and forgot real edits.
+  const tracking = (globalThis.__applyshortlyTracking ??= (() => {
+    const state = { userEdited: new WeakSet(), executing: false, passedPanels: new Map() };
+    // A person's typing always sends "input". A text box's "change" can come much later, when the page moves focus off
+    // what the agent typed, so on its own it says nothing about who wrote the text.
+    const lateChange = (event) => event.type === "change" && Boolean(event.target?.matches?.(
+      'textarea, input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color])'));
+    const trackEdit = (event) => {
+      if (!state.executing && !lateChange(event) && event.isTrusted && event.target?.nodeType === 1) state.userEdited.add(event.target);
+    };
+    document.addEventListener("input", trackEdit, true);
+    document.addEventListener("change", trackEdit, true);
+    return state;
+  })());
+  const { userEdited, passedPanels } = tracking;
   const REF = "data-applyshortly-ref";
   const PANEL_TAG = "JOBHUNT-AUTOFILL-PANEL";
   // Visible challenges only (same list as the platform's services/apply/blockers.py).
@@ -507,7 +516,6 @@
 
   // While an action runs the panel stays visible but lets the pointer through, so a click on a
   // control under it lands on the page and the panel does not flash on every action.
-  const passedPanels = new Map();
   function passThrough(on) {
     if (on) {
       for (const panel of document.querySelectorAll("jobhunt-autofill-panel")) {
@@ -878,8 +886,12 @@
   /** Options showing for an open dropdown or typeahead (in its listbox, else anywhere visible). */
   // What the page showed just before a dropdown was opened (noteShown), for lists without roles.
   let shownBefore = null;
-  function noteShown(checkLayout = true) {
+  let shownFor = null; // the field it was taken for, until a pick settles it
+  function noteShown(checkLayout = true, ref = null) {
+    // Suggestions that typing left open belong to the pick that follows: a new snapshot would count them as old page text.
+    if (ref && ref === shownFor && visibleOptions(ref, checkLayout).length) return true;
     shownBefore = F.shownTexts(document, checkLayout);
+    shownFor = ref;
     return true;
   }
 
@@ -913,7 +925,7 @@
     if (!found.length && shownBefore) found = F.appearedOptions(shownBefore, doc, checkLayout).map((o) => o.el);
     return found
       .slice(0, limit)
-      .map((o) => ({ ref: refOf(o), text: clip(optionText(o), 200) }));
+      .map((o) => ({ ref: refOf(o), text: clip(optionText(o), 200), shown: clip(clean(o.textContent), 200) }));
   }
 
   /** The answers an open dropdown offers, for the panel to show as choices. */
@@ -925,7 +937,10 @@
   function matchOption(ref, answer, checkLayout = true, ruleMatch = false) {
     // The whole list, not the first hundred: a country picker has 244 entries and India is past 100.
     const options = visibleOptions(ref, checkLayout, Infinity);
-    const chosen = ruleMatch ? F.chooseOption(options, answer) : exactOption(options, answer);
+    // An option's accessible name can say more than it shows ("Add skill : Python" for "Python"): either one names it.
+    const chosen = ruleMatch ? F.chooseOption(options, answer)
+      : exactOption(options, answer) ?? exactOption(options.map((o) => ({ ref: o.ref, text: o.shown })), answer);
+    if (chosen) shownFor = null;
     return chosen ? { ok: true, ref: chosen.ref, text: chosen.text } : { ok: false, options: options.map((o) => o.text).slice(0, 15) };
   }
 
@@ -964,9 +979,10 @@
         if (shownBefore.has(leaf)) continue;
         let item = leaf;
         while (item.parentElement && item.parentElement !== document.body && item.parentElement.childElementCount === 1) item = item.parentElement;
-        if (!items.includes(item)) items.push(item);
+        if (!items.some((known) => known.item === item)) items.push({ item, leaf });
       }
-      options = items.map((item) => ({ ref: refOf(item), text: clip(clean(item.textContent), 200) }));
+      // A single match climbs to the box around it, whose middle can be empty space: the model's pick clicks the text itself.
+      options = items.map(({ item, leaf }) => ({ ref: refOf(ruleMatch ? item : leaf), text: clip(clean(item.textContent), 200) }));
     }
     const chosen = ruleMatch ? F.chooseOption(options, answer) : exactOption(options, answer);
     return chosen ? { ok: true, ref: chosen.ref, text: chosen.text } : { ok: false };
@@ -1240,7 +1256,7 @@
       return Number.isInteger(n) && n > 0 && n < 1_000_000 ? n : 0;
     },
     snapshotState,
-    executionState: (value) => { executing = value; passThrough(value); },
+    executionState: (value) => { tracking.executing = value; passThrough(value); },
     freshState: (ref) => {
       const el = find(ref);
       return { document_id: globalThis.__applyshortlyDocumentId, user_edited: Boolean(el && userEdited.has(el)), present: Boolean(el), value: el?.value ? el.value : (el && committedValue(ref)) || (el?.getAttribute("aria-valuetext") ?? el?.value ?? null) };

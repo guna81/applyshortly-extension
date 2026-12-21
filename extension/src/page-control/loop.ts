@@ -298,7 +298,7 @@ async function typeInto(driver, target, frames, text, adaptive = false, modelDri
     const set = await driver.call(target.frame, "setDirect", target.local, text);
     if (!set.ok) throw new Error(set.detail);
   } else {
-    if (!modelDriven) await driver.call(target.frame, "noteShown");
+    await driver.call(target.frame, "noteShown", true, modelDriven ? target.local : null);
     const isPopup = Boolean(target.popup || target.role === "combobox" || focus.popup);
     if (isPopup && text && text.length <= KEY_TYPING_LIMIT && driver.typeKeys) {
       // Async typeaheads (e.g. Google Places) often listen to keydown/keyup rather than Input.insertText.
@@ -357,7 +357,7 @@ async function choose(driver, target, frames, answer, adaptive = false, modelDri
     if (!native.ok) throw new Error(native.detail);
     return { matched: native.value, committed: native.value, verified: true };
   }
-  await driver.call(target.frame, "noteShown");
+  await driver.call(target.frame, "noteShown", true, modelDriven ? target.local : null);
   await clickRef(driver, target, frames);
   if (!adaptive) await sleep(DROPDOWN_WAIT_MS);
   let match = adaptive
@@ -380,6 +380,11 @@ async function choose(driver, target, frames, answer, adaptive = false, modelDri
         ? await waitForResult(() => driver.call(target.frame, "matchOption", target.local, answer, true, ruleMatch), (r) => r?.ok || (modelDriven && r?.options?.length))
         : await driver.call(target.frame, "matchOption", target.local, answer, true, ruleMatch);
     }
+  }
+  if (!match.ok && !match.options?.length && didType && modelDriven) {
+    // A role-less list narrowed to its single match: one new item is no list, but it counts when it is exactly the answer.
+    const only = await waitForResult(() => driver.call(target.frame, "typedSuggestion", target.local, answer, true, false), (r) => r?.ok, 1500);
+    if (only?.ok) match = only;
   }
   if (!match.ok && !match.options?.length) {
     // The first try often races the menu opening: make sure it is open, then wait for options.
@@ -522,29 +527,35 @@ export async function questionChoices(driver, refs, frames, observation, questio
     try {
       const already = (await driver.call(target.frame, "shownChoices", target.local)) ?? [];
       if (already.length) {
-        await closePicker(driver, target);
+        await executing(driver, [target.frame], () => closePicker(driver, target));
         return already;
       }
     } catch { /* fall through to opening below */ }
   }
   if (el.role !== "combobox") return [];
   try {
-    await driver.call(target.frame, "noteShown");
-    await clickRef(driver, target, frames);
-    // An unsuccessful search can hide every option. Clear only the input's uncommitted
-    // filter, never its selected chip/value or a search the user is editing.
-    const query = await driver.call(target.frame, 'typedText', target.local).catch(() => '');
-    const state = await driver.call(target.frame, 'freshState', target.local).catch(() => null);
-    if (String(query ?? '').trim() && state?.user_edited !== true) {
-      const focus = await driver.call(target.frame, 'focusForTyping', target.local);
-      if (focus?.ok && focus.mode === 'keys') await driver.press('Backspace');
-    }
-    await sleep(DROPDOWN_WAIT_MS);
-    return (await driver.call(target.frame, "shownChoices", target.local)) ?? [];
+    // These clicks and keys are the agent's. Outside this window the page would record them as the user's own
+    // edit, and a field left blank by the cleared search could then be neither asked about nor filled.
+    return await executing(driver, [target.frame], async () => {
+      try {
+        await driver.call(target.frame, "noteShown");
+        await clickRef(driver, target, frames);
+        // An unsuccessful search can hide every option. Clear only the input's uncommitted
+        // filter, never its selected chip/value or a search the user is editing.
+        const query = await driver.call(target.frame, 'typedText', target.local).catch(() => '');
+        const state = await driver.call(target.frame, 'freshState', target.local).catch(() => null);
+        if (String(query ?? '').trim() && state?.user_edited !== true) {
+          const focus = await driver.call(target.frame, 'focusForTyping', target.local);
+          if (focus?.ok && focus.mode === 'keys') await driver.press('Backspace');
+        }
+        await sleep(DROPDOWN_WAIT_MS);
+        return (await driver.call(target.frame, "shownChoices", target.local)) ?? [];
+      } finally {
+        await closePicker(driver, target);
+      }
+    });
   } catch {
     return [];
-  } finally {
-    await closePicker(driver, target);
   }
 }
 

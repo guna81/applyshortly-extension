@@ -9,7 +9,7 @@ const plain = (x) => JSON.parse(JSON.stringify(x));
 const FILL_SRC = readFileSync(new URL("../src/page-control/phone.js", import.meta.url), "utf8") + readFileSync(new URL("../src/rule-based/profile-answer.js", import.meta.url), "utf8") + readFileSync(new URL("../src/page-control/dom.js", import.meta.url), "utf8");
 const PAGE_SRC = readFileSync(new URL("../src/page-control/page.js", import.meta.url), "utf8");
 
-function page(html, url = "https://careers.example.com/apply") {
+function page(html, url = "https://careers.example.com/apply", prepare = (_win) => {}) {
   const dom = new JSDOM(`<!doctype html><title>Apply</title><body>${html}</body>`, { url, runScripts: "outside-only" });
   dom.window.CSS = { escape: (s) => String(s).replace(/["\\]/g, "\\$&") };
   // jsdom has no DataTransfer or DragEvent, and only takes a real FileList for input.files.
@@ -25,6 +25,7 @@ function page(html, url = "https://careers.example.com/apply") {
     get() { return this.chosen ?? []; },
     set(value) { this.chosen = value; },
   });
+  prepare(dom.window);
   dom.window.eval(FILL_SRC);
   dom.window.eval(PAGE_SRC);
   const A = dom.window.JobHuntAgentPage;
@@ -775,6 +776,49 @@ test("agent execution lets clicks through its panel and restores its original po
 });
 
 
+test("loading the page script again mid-action keeps who edited what and the panel's pointer events", () => {
+  // Any frame that navigates (a CAPTCHA widget, say) makes the driver load this script into the form's document again.
+  const listeners = [];
+  const { A, doc, win } = page('<jobhunt-autofill-panel></jobhunt-autofill-panel><label for="loc">Location</label><input id="loc"><label for="nick">Nickname</label><input id="nick">', undefined, (w) => {
+    w.document.addEventListener = (type, handler) => { if (type === "input") listeners.push(handler); };
+  });
+  const type = (id) => listeners.forEach((handler) => handler({ isTrusted: true, target: doc.getElementById(id) }));
+  const edited = (id) => {
+    const el = win.JobHuntAgentPage.observe({ checkLayout: false }).elements.find((e) => e.name === (id === "loc" ? "Location" : "Nickname"));
+    return win.JobHuntAgentPage.freshState(el.ref).user_edited;
+  };
+  const panel = doc.querySelector("jobhunt-autofill-panel");
+  A.executionState(true);
+  win.eval(PAGE_SRC);
+  type("loc");
+  assert.equal(edited("loc"), false, "the agent's own typing is not the user's edit");
+  win.JobHuntAgentPage.executionState(false);
+  assert.equal(panel.style.getPropertyValue("pointer-events"), "");
+  type("nick");
+  assert.equal(edited("nick"), true);
+  win.eval(PAGE_SRC);
+  assert.equal(edited("nick"), true, "the user's edit stays protected");
+  win.close();
+});
+
+test("a late change event for text the agent typed is not the user's edit; typing and other controls still count", () => {
+  // The browser fires a trusted change when the page moves focus off a box, long after the agent's own typing ended.
+  const handlers = { input: [], change: [] };
+  const { win, doc } = page('<label for="skill">Skill</label><input id="skill"><label for="note">Note</label><textarea id="note"></textarea><label for="lang">Language</label><select id="lang"><option>English</option><option>Tamil</option></select>', undefined, (w) => {
+    w.document.addEventListener = (type, handler) => handlers[type]?.push(handler);
+  });
+  const fire = (type, id) => handlers[type].forEach((handler) => handler({ type, isTrusted: true, target: doc.getElementById(id) }));
+  const edited = (name) => win.JobHuntAgentPage.freshState(byName(win.JobHuntAgentPage.observe({ checkLayout: false }), name).ref).user_edited;
+  fire("change", "skill"); fire("change", "note");
+  assert.equal(edited("Skill"), false);
+  assert.equal(edited("Note"), false);
+  fire("input", "skill");
+  assert.equal(edited("Skill"), true);
+  fire("change", "lang");
+  assert.equal(edited("Language"), true);
+  win.close();
+});
+
 test("a required custom radio group inherits the requirement of its options without AX duplicates", () => {
   const { A, doc, observe, win } = page('<span id="question">Have you built an API?</span><fieldset role="radiogroup" aria-labelledby="question"><div role="radio" aria-checked="false" aria-required="true"><label><input type="radio" name="q" required>Yes</label></div><div role="radio" aria-checked="false" aria-required="true"><label><input type="radio" name="q" required>No</label></div></fieldset>');
   const radios = observe().elements.filter((e) => e.role === "radio");
@@ -1018,4 +1062,47 @@ test("attach and state succeed when onChange clears input.files and renders a fi
   assert.deepEqual(plain(await A.attach(ref, b64, "Ada_Resume.pdf", "application/pdf")), { ok: true, value: "Ada_Resume.pdf" });
   assert.deepEqual(plain(A.state(ref)), { value: "Ada_Resume.pdf" });
   assert.equal(byName(observe(), "Candidate Resume").value, "Ada_Resume.pdf");
+});
+
+
+/** A tag picker whose suggestions are role-less to the picker and named "Add skill : X" for screen readers, showing only "X". */
+const skillPicker = `<form><label for="skill">Skill Set</label><input id="skill" required><ul id="list"></ul></form>`;
+const suggest = (doc, ...names) => { doc.querySelector("#list").innerHTML = names.map((n) => `<li role="button" tabindex="0" aria-label="Add skill : ${n}">${n}</li>`).join(""); };
+
+test("matchOption takes a suggestion by the text the user sees when its accessible name says more", () => {
+  const { A, doc, observe } = page(skillPicker);
+  const skill = byName(observe(), "Skill Set");
+  A.noteShown(false);
+  suggest(doc, "Python", "python", "python programming");
+  const seen = plain(A.matchOption(skill.ref, "Python", false));
+  assert.equal(seen.ok, true);
+  assert.equal(seen.text, "Python");
+  assert.equal(A.matchOption(skill.ref, "Add skill : python", false).ok, true);
+  assert.equal(A.matchOption(skill.ref, "Pytho", false).ok, false);
+});
+
+test("suggestions left open by typing are still the field's options when the pick comes next", () => {
+  const { A, doc, observe } = page(skillPicker + '<form><label for="city">City</label><input id="city"></form>');
+  const skill = byName(observe(), "Skill Set");
+  A.noteShown(false, skill.ref); // typed
+  suggest(doc, "Python", "python");
+  A.noteShown(false, skill.ref); // the pick starts with the list already open
+  assert.equal(A.matchOption(skill.ref, "Python", false).ok, true);
+  // A finished pick or another field starts from what the page shows now.
+  A.noteShown(false, skill.ref);
+  assert.equal(A.matchOption(skill.ref, "Python", false).ok, false);
+  suggest(doc, "Docker", "docker");
+  A.noteShown(false, byName(observe(), "City").ref);
+  assert.equal(A.matchOption(byName(observe(), "City").ref, "Docker", false).ok, false);
+});
+
+test("a single role-less suggestion is picked on its own text, not on the wide box around it", () => {
+  const { A, doc, observe } = page(skillPicker);
+  const skill = byName(observe(), "Skill Set");
+  A.noteShown(false, skill.ref);
+  suggest(doc, "FastAPI");
+  const only = plain(A.typedSuggestion(skill.ref, "FastAPI", false, false));
+  assert.equal(only.ok, true);
+  assert.equal(doc.querySelector(`[data-applyshortly-ref="${only.ref}"]`)?.tagName, "LI");
+  assert.equal(A.typedSuggestion(skill.ref, "Fast", false, false).ok, false);
 });

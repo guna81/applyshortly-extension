@@ -201,7 +201,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           });
           guards.recordAnswer(st.gs, obs, p.ref, body.user_reply);
           // The field's identity from when it was asked: refs can shift when the page changes before the reply arrives.
-          st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000) });
+          st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000), ...(el?.invalid || el?.error ? { replacement: true } : {}) });
           content = `The user replied: ${JSON.stringify(cut(body.user_reply, 1000))}. If this answers the pending question, use it (and if it declines or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). When writing a plain answer and another independent open question follows, emit the write and ask_user for the next question together in this turn unless it is a search/typeahead picker or may reveal a conditional follow-up. If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
         } else {
           content = body.user_message ? "The user sent a conversational message, not a field answer. Respond to that message; do not record it as an answer or fill the pending field from it." : "The user pressed Continue without answering (they may have dealt with it on the page). Look at the page again.";
@@ -360,11 +360,23 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           // `declined`, and only fields the user was actually asked about count, so done can never skip asking.
           const declinedRefs = new Set(Array.isArray(args.declined) ? args.declined.map(String) : []);
           // A choice group counts as asked when any of its options was (the scan reports a group by its first option).
-          const wasAsked = (f: any) => { const el = obs.elements.find((e: any) => e.ref === f.ref); const id = el ? guards.identity(obs, el) : null; const group = el ? guards.groupKey(obs, el) : null; return st.answered.some((a: any) => a.ref === f.ref || (id !== null && a.id === id) || (group !== null && a.group === group)); };
+          const wasAsked = (f: any) => answersFor(obs, f.ref).length > 0;
           const open = guards.missingRequired(obs, st.gs);
           const declined = open.filter((f: any) => declinedRefs.has(String(f.ref)) && wasAsked(f));
           const missing = open.filter((f: any) => !declined.includes(f));
-          if (missing.length) { put(`Required fields are still unanswered: ${JSON.stringify(missing.map((f: any) => ({ ref: f.ref, name: f.name })))}. Fill them from supported facts or ask the user before calling done. If the user already declined one you asked about, list its ref in declined.`, true); refused += 1; continue; }
+          if (missing.length) {
+            // Listing a field in `declined` settles it only once the user was asked, and a reply without a tool call pauses
+            // the run: name the fields that still have to be asked so the model does not loop on done or stop in text.
+            const named = (fields: any[]) => JSON.stringify(fields.map((f: any) => ({ ref: f.ref, name: f.name })));
+            const unasked = missing.filter((f: any) => !wasAsked(f));
+            const asked = missing.filter(wasAsked);
+            put([
+              `Required fields are still unanswered: ${named(missing)}. Fill them from supported facts or ask the user before calling done.`,
+              unasked.length ? `The user has not been asked about ${named(unasked)} in this session, so declined does not settle them: call ask_user now with the ref of the first one. A text-only reply pauses the run.` : "",
+              asked.length ? `If the user declined ${named(asked)}, or the page still rejects the user's answer after you asked for another, list the ref in declined and name it in the summary.` : "",
+            ].filter(Boolean).join(" "), true);
+            refused += 1; continue;
+          }
           for (const f of declined) guards.skip(st.gs, obs, f.ref);
           // Optional applicability is a model decision (the full attention list is in the snapshot).
           // Refusing every blank optional follow-up forces questions even when its parent excludes it.
@@ -460,6 +472,14 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   };
 
   /** A question from the model, checked; or why it may not be asked. */
+  /** What the user answered about a field in this session, also after the page gave it a new ref. */
+  const answersFor = (obs: any, ref: string) => {
+    const el = obs.elements.find((e: any) => e.ref === ref);
+    const id = el ? guards.identity(obs, el) : null;
+    const group = el ? guards.groupKey(obs, el) : null;
+    return st.answered.filter((a: any) => a.ref === ref || (id !== null && a.id === id) || (group !== null && a.group === group));
+  };
+
   const checkQuestion = (args: any, obs: any) => {
     let text = cut(args.question, 1000).trim();
     if (!text) return { error: "ask_user needs the question text." };
@@ -468,8 +488,12 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     if (guards.botCheck(target) || /\b(?:not a (?:robot|bot)|captcha|human verification)\b/i.test(text)) return { error: "A human check is the user's to complete on the page; leave it and continue with the rest of the form." };
     if (st.asked.includes(questionKey(text))) { const given = st.answered.find((a: any) => a.key === questionKey(text)); return { error: given ? `You already asked this and the user answered: ${JSON.stringify(given.answer)}. Use it.` : "You already asked this. Do not ask the same question again; leave the field or call done." }; }
     if (target && guards.isSkipped(st.gs, obs, target)) return { error: "The user said they will fill that themselves on the page: do not ask about it." };
-    if (target && st.gs.answers[guards.identity(obs, target)] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[guards.identity(obs, target)])}. Use it.` };
-    if (target && !guards.open(obs, target) && !target.invalid && !target.error) return { error: "That field already has an answer. Look at the snapshot, then continue with what is still empty." };
+    // An answer the page rejects is not settled: only the user can give another one. Asked for once, then the field is theirs.
+    const rejected = Boolean(target?.invalid || target?.error);
+    if (rejected && answersFor(obs, target.ref).some((a: any) => a.replacement)) return { error: "The page also rejects the replacement the user gave. Do not ask again: continue with the other fields, then call done with this ref in declined and name the field in the summary." };
+    if (target && !rejected && st.gs.answers[guards.identity(obs, target)] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[guards.identity(obs, target)])}. Use it.` };
+    const stillBlank = Boolean(target?.required) && guards.missingRequired(obs, st.gs).some((f: any) => f.ref === target.ref);
+    if (target && !guards.open(obs, target) && !rejected && !stillBlank) return { error: "That field already has an answer. Look at the snapshot, then continue with what is still empty." };
     if (st.questions >= MAX_QUESTIONS) return { error: "Enough questions were asked in this run. Leave the remaining fields for the user's review and call done." };
     const isField = Boolean(target && (guards.formRoles.includes(target.role) || isChoiceOption(target)));
     const actions = isField

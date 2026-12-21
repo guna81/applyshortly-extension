@@ -135,7 +135,11 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
       const userSaidIt = answered !== undefined && answered.trim().toLowerCase() === action.text.trim().toLowerCase();
       if ((CONSENT.test(String(el.name ?? "")) || CITIZENSHIP.test(String(el.name ?? "")) || LEGAL_FACT.test(name)) && !userSaidIt && !profileBacked(el.name, action.text)) return refuse(ASK_CONSENT);
       const holds = String(el.value ?? "").trim() && !PLACEHOLDER.test(String(el.value).trim()) && !isBarePhonePrefix(el);
-      if (el.user_edited || (!mine && holds && !(action.type === "select" && (el.expanded === true || ["select", "combobox"].includes(el.role))))) return refuse("The agent will not overwrite an existing answer.");
+      // The user's reply about a value the page rejects is the permission to replace it.
+      const replacing = answered !== undefined && Boolean(el.invalid || el.error);
+      // A box the user left blank holds nothing to protect once they answered for it.
+      const cleared = answered !== undefined && !holds;
+      if ((el.user_edited && !cleared) || (!mine && !replacing && holds && !(action.type === "select" && (el.expanded === true || ["select", "combobox"].includes(el.role))))) return refuse("The agent will not overwrite an existing answer.");
     }
     if (action.type === "check") {
       const option = isChoiceOption(el);
