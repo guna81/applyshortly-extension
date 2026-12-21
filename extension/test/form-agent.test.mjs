@@ -1039,6 +1039,34 @@ test("a picked option that the page loses is not reported as typed text", async 
   assert.match(latest, /Your Location/, "it is open again, so the agent can pick it again");
 });
 
+test("a value the agent already filled and the page lost is put back, not asked for; asked only when it is lost again", async () => {
+  const pick = { tool_calls: [call("select_option", { ref: "e1", text: "Austin, Texas" })] };
+  const ask = (question) => ({ tool_calls: [call("ask_user", { question, ref: "e1" })] });
+  const { request, seen } = scripted(pick, { tool_calls: [call("done", { summary: "ready" })] }, ask("What should I select for Your Location?"), pick, ask("Your Location was lost again. Which one?"));
+  const step = make(request);
+  // Reopened: a new document at the same address, so the earlier pick is gone.
+  const obs = (id, doc) => observation([el("e1", "combobox", "Your Location", { popup: true })], { observation_id: id, document_id: doc });
+  const kept = (id, doc) => observation([el("e1", "combobox", "Your Location", { popup: true, value: "Austin, Texas" })], { observation_id: id, document_id: doc });
+  const ok = (plan) => ({ results: [{ index: 0, ok: true, command_id: plan.actions[0].command_id, result: { verified: true, value_after: "Austin, Texas" } }] });
+  const first = await step(body(obs("obs-1", "d1")));
+  await step(body(kept("obs-2", "d1"), ok(first))); // done is accepted here: the form shows the pick
+  const again = await step(body(obs("obs-3", "d2")));
+  assert.match(seen.at(-1).look.results[0].content, /You filled this earlier with "Austin, Texas".*Fill it again/);
+  assert.equal(again.actions[0].text, "Austin, Texas");
+  const plan = await step(body(obs("obs-4", "d3"), ok(again)));
+  assert.equal(plan.status, "ask_user", "lost a second time: now the person is asked");
+});
+
+test("done names the value of a field that was filled earlier and is blank again", async () => {
+  const pick = { tool_calls: [call("select_option", { ref: "e1", text: "Austin, Texas" })] };
+  const { request, seen } = scripted(pick, { tool_calls: [call("done", { summary: "ready" })] }, pick);
+  const step = make(request);
+  const obs = (id, doc) => observation([el("e1", "combobox", "Your Location", { popup: true })], { observation_id: id, document_id: doc });
+  const first = await step(body(obs("obs-1", "d1")));
+  await step(body(obs("obs-2", "d2"), { results: [{ index: 0, ok: true, command_id: first.actions[0].command_id, result: { verified: true, value_after: "Austin, Texas" } }] }));
+  assert.match(seen.at(-1).look.results[0].content, /filled earlier.*Your Location.*Austin, Texas.*Fill them again/s);
+});
+
 test("text lost because the page was loaded again is not reported as a box that keeps only picks", async () => {
   const wait = { tool_calls: [call("wait", { ms: 0 })] };
   const { request, seen } = scripted({ tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] }, wait, wait);

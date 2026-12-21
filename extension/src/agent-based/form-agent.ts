@@ -373,10 +373,12 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
             // Listing a field in `declined` settles it only once the user was asked, and a reply without a tool call pauses
             // the run: name the fields that still have to be asked so the model does not loop on done or stop in text.
             const named = (fields: any[]) => JSON.stringify(fields.map((f: any) => ({ ref: f.ref, name: f.name })));
-            const unasked = missing.filter((f: any) => !wasAsked(f));
+            const lost = missing.map((f: any) => ({ name: f.name, value: cut(lostValue(obs, f.ref), 300) })).filter((f: any) => f.value);
+            const unasked = missing.filter((f: any) => !wasAsked(f) && !lostValue(obs, f.ref));
             const asked = missing.filter(wasAsked);
             put([
               `Required fields are still unanswered: ${named(missing)}. Fill them from supported facts or ask the user before calling done.`,
+              lost.length ? `You filled earlier, and they are blank again: ${JSON.stringify(lost)}. Fill them again with those values; do not ask.` : "",
               unasked.length ? `The user has not been asked about ${named(unasked)} in this session, so declined does not settle them: call ask_user now with the ref of the first one. A text-only reply pauses the run.` : "",
               asked.length ? `If the user declined ${named(asked)}, or the page still rejects the user's answer after you asked for another, list the ref in declined and name it in the summary.` : "",
             ].filter(Boolean).join(" "), true);
@@ -489,6 +491,14 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   const rejectedValue = (obs: any, el: any) => Boolean(el.invalid || el.error)
     || (!String(el.value ?? "").trim() && (st.notTaken ?? []).includes(guards.identity(obs, el)));
 
+  /** What the agent had filled in a field that is blank again (a reopened form, a pick the page lost). Not text the page refuses to keep, and not a box the user cleared. */
+  const lostValue = (obs: any, ref: string): string => {
+    const el = obs.elements.find((e: any) => e.ref === ref);
+    if (!el || el.user_edited || String(el.value ?? "").trim() || !["textbox", "textarea", "select", "combobox"].includes(el.role)) return "";
+    const id = guards.identity(obs, el);
+    return (st.gs.dropped ?? []).includes(id) || (st.notTaken ?? []).includes(id) ? "" : String(st.filled[id]?.value ?? "").trim();
+  };
+
   const checkQuestion = (args: any, obs: any) => {
     let text = cut(args.question, 1000).trim();
     if (!text) return { error: "ask_user needs the question text." };
@@ -501,6 +511,11 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     const rejected = rejectedValue(obs, target);
     if (rejected && answersFor(obs, target.ref).some((a: any) => a.replacement)) return { error: "The page also rejects the replacement the user gave. Do not ask again: continue with the other fields, then call done with this ref in declined and name the field in the summary." };
     if (target && !rejected && st.gs.answers[guards.identity(obs, target)] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[guards.identity(obs, target)])}. Use it. If the page does not take it, you may ask once for another answer, saying what the field needs.` };
+    const lost = lostValue(obs, target.ref);
+    if (lost && !(st.putBack ?? []).includes(guards.identity(obs, target))) {
+      (st.putBack ??= []).push(guards.identity(obs, target)); // said once per field: if it is lost again, the user may be asked
+      return { error: `You filled this earlier with ${JSON.stringify(cut(lost, 300))} and it is blank again. Fill it again with that value instead of asking.` };
+    }
     const stillBlank = Boolean(target?.required) && guards.missingRequired(obs, st.gs).some((f: any) => f.ref === target.ref);
     if (target && !guards.open(obs, target) && !rejected && !stillBlank) return { error: "That field already has an answer. Look at the snapshot, then continue with what is still empty." };
     if (st.questions >= MAX_QUESTIONS) return { error: "Enough questions were asked in this run. Leave the remaining fields for the user's review and call done." };

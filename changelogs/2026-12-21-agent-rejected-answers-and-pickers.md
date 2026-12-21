@@ -18,6 +18,9 @@
 - The agent finishes only on the form's last step
   - `extension/src/agent-based/agent-prompt.ts`, `extension/src/agent-based/tools.ts`: while a button leads to a further step, the agent clicks it, also when only an optional field is left. It stops earlier only when a required field left for the user blocks the form.
   - Checked with a real model on the multi-step LinkedIn practice page, where the agent had stopped at step 2 of 6.
+- Values lost when a form is reopened are put back
+  - `extension/src/agent-based/form-agent.ts`: when a field the agent had filled is blank again, the agent is told the earlier value and to fill it again. It may ask the user only if the value is lost a second time.
+  - Checked live in the in-app version: an Ashby form's location was filled again after the form was reopened.
 
 ## Tests
 

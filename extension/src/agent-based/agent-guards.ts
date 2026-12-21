@@ -98,6 +98,7 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
     if (typedIn === undefined) return false;
     delete state.typed[key];
     if (typedIn !== String(obs.document_id ?? "")) return false;
+    if (!(state.dropped ??= []).includes(key)) state.dropped.push(key);
     return !isSkipped(state, obs, el);
   }).map((el: any) => String(el.name ?? "").slice(0, 200));
 
