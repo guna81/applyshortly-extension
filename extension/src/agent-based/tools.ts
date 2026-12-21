@@ -15,7 +15,7 @@ export const TOOL_CATALOG = [
   tool("click", "Click a current element (never a final submit).", { ref: REF }, ["ref"]),
   tool("click_at", "Click a point of the screenshot that lies on exactly one observed control.", { x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 } }, ["x", "y"]),
   tool("type_text", "Replace a text field's value with its supported answer.", { ref: REF, text: TEXT }, ["ref", "text"]),
-  tool("select_option", "Choose a dropdown or picker option by its text. On a text box that suggests matches as you type, it types the text and picks the matching suggestion.", { ref: REF, text: TEXT }, ["ref", "text"]),
+  tool("select_option", "Choose a dropdown or picker option by its text. On a text box that suggests matches as you type, it types the text and picks the matching suggestion. For a field that takes several items, call it once per item.", { ref: REF, text: TEXT }, ["ref", "text"]),
   tool("check", "Set a checkbox, radio or yes/no choice.", { ref: REF, checked: { type: "boolean" } }, ["ref", "checked"]),
   tool("upload", "Attach the candidate's resume or cover letter.", { ref: REF, file: { type: "string", enum: ["resume", "cover_letter"] } }, ["ref", "file"]),
   tool("press_key", "Press a key on a focused control (Tab, Escape, Space, arrows; Enter only in an open dropdown).", { ref: REF, key: { type: "string" } }, ["ref", "key"]),

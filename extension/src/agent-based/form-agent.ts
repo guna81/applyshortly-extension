@@ -165,7 +165,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           );
           if (acceptedWrite) {
             if (shown?.verified === true) {
-              guards.noteWrite(st.gs, obs, item.ref);
+              guards.noteWrite(st.gs, obs, item.ref, item.type === "type");
               const verified = obs.elements.find((e: any) => e.ref === item.ref);
               if (verified) st.verified[item.ref] = JSON.stringify([obs.url, obs.document_id, snapElement(verified)]);
             }
@@ -605,6 +605,8 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     const signatures = Object.fromEntries(obs.elements.map((el: any) => [el.ref, JSON.stringify(snapElement(el))]));
     const auxiliary = (el: any) => !guards.formRoles.includes(el.role) && !isChoiceOption(el);
     const unchangedControls = obs.elements.filter((el: any) => auxiliary(el) && samePage && st.observed[el.ref] === signatures[el.ref] && !el.invalid && !el.error && !el.expanded);
+    const dropped = guards.droppedText(st.gs, obs);
+    if (dropped.length) notes.push(`The page did not keep the text you typed into ${JSON.stringify(dropped)}. Such a box usually keeps only picks from its suggestions: use select_option with one item per call, never a list of items as one text, and check that each pick stays before reporting it as filled.`);
     const text = snapshotText(obs, { saved, answersTotal, notes, userMessage: body.user_message ? cut(body.user_message, 2000) : "", skipped: st.gs.labels, fillOptional: options.fillOptional !== false, allowDrafts: draftsOn(), autoApply: options.autoApply === true, links: st.typedLinks, stuck,
       // Keep every open/unverified field. Settled groups include unchecked siblings; page truth is never repaired from cache.
       omit: (el: any) => {

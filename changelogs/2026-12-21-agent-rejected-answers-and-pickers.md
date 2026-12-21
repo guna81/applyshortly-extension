@@ -10,6 +10,11 @@
 - An answer the page does not take can be asked for once more
   - `extension/src/agent-based/form-agent.ts`: when a write of the user's answer fails and the field stays blank (for example "30 days" in a date box), the answer counts as rejected, as for values the page marks invalid. If the second answer fails too, the field goes to the user.
   - Checked with a real model on the multi-step practice page with a date box.
+- Fields that take several items are filled one item at a time
+  - `extension/src/agent-based/agent-guards.ts`: new `droppedText()` finds text the agent typed that the page did not keep. Options picked from a list and boxes emptied by a page reload are left out.
+  - `extension/src/agent-based/form-agent.ts`: the next step tells the agent about that text.
+  - `extension/src/agent-based/agent-prompt.ts`, `extension/src/agent-based/tools.ts`: one `select_option` per item, never one comma-separated text.
+  - Checked live: the required skills field on a Zoho Recruit form is filled in every run since the change.
 
 ## Tests
 

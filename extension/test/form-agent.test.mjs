@@ -1011,6 +1011,45 @@ test("an answer the page does not take leaves the field blank: the agent may ask
   assert.deepEqual(plan.unresolved.filter((f) => f.required).map((f) => f.label), ["Earliest start date"]);
 });
 
+test("text the page accepted and later dropped is reported once, with how to add several items", async () => {
+  const wait = { tool_calls: [call("wait", { ms: 0 })] };
+  const { request, seen } = scripted({ tool_calls: [call("type_text", { ref: "e1", text: "Python, Docker" })] }, wait, wait, wait);
+  const step = make(request);
+  const obs = (id, value = "") => observation([el("e1", "textbox", "Skill Set", { value })], { observation_id: id });
+  const latest = () => seen.at(-1).messages.at(-1).content;
+  const first = await step(body(obs("obs-1")));
+  await step(body(obs("obs-2", "Python, Docker"), { results: [{ index: 0, ok: true, command_id: first.actions[0].command_id, result: { verified: true, value_after: "Python, Docker" } }] }));
+  assert.doesNotMatch(latest(), /did not keep the text/);
+  await step(body(obs("obs-3")));
+  assert.match(latest(), /did not keep the text.*Skill Set.*select_option.*one item per call/s);
+  await step(body(obs("obs-4")));
+  assert.doesNotMatch(latest(), /did not keep the text/);
+});
+
+test("a picked option that the page loses is not reported as typed text", async () => {
+  const wait = { tool_calls: [call("wait", { ms: 0 })] };
+  const { request, seen } = scripted({ tool_calls: [call("select_option", { ref: "e1", text: "Austin, Texas" })] }, wait, wait);
+  const step = make(request);
+  const obs = (id, value = "") => observation([el("e1", "combobox", "Your Location", { value, popup: true })], { observation_id: id });
+  const first = await step(body(obs("obs-1")));
+  await step(body(obs("obs-2", "Austin, Texas"), { results: [{ index: 0, ok: true, command_id: first.actions[0].command_id, result: { verified: true, value_after: "Austin, Texas" } }] }));
+  await step(body(obs("obs-3")));
+  const latest = seen.at(-1).messages.at(-1).content;
+  assert.doesNotMatch(latest, /did not keep the text/);
+  assert.match(latest, /Your Location/, "it is open again, so the agent can pick it again");
+});
+
+test("text lost because the page was loaded again is not reported as a box that keeps only picks", async () => {
+  const wait = { tool_calls: [call("wait", { ms: 0 })] };
+  const { request, seen } = scripted({ tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] }, wait, wait);
+  const step = make(request);
+  const obs = (id, doc, value = "") => observation([el("e1", "textbox", "First name", { value })], { observation_id: id, document_id: doc });
+  const first = await step(body(obs("obs-1", "d1")));
+  await step(body(obs("obs-2", "d1", "Asha"), { results: [{ index: 0, ok: true, command_id: first.actions[0].command_id, result: { verified: true, value_after: "Asha" } }] }));
+  await step(body(obs("obs-3", "d2")));
+  assert.doesNotMatch(seen.at(-1).messages.at(-1).content, /did not keep the text/);
+});
+
 test("a reply that is one of the field's own options is presented as an answer, even when it reads like declining", async () => {
   const { request, seen } = scripted(
     { tool_calls: [call("ask_user", { question: "Veteran status?", ref: "e1" })] },

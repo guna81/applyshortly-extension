@@ -72,11 +72,14 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
     state.answers[identity(obs, el)] = String(answer).trim();
     if (groupKey(obs, el)) state.groupAnswers[groupKey(obs, el)] = String(answer).trim();
   };
-  const noteWrite = (state: any, obs: any, ref: string) => {
+  const noteWrite = (state: any, obs: any, ref: string, typed = false) => {
     const el = obs.elements.find((e: any) => e.ref === ref);
     if (!el) return;
     const key = identity(obs, el);
     if (!state.wrote.includes(key)) state.wrote.push(key);
+    // Typed text is remembered with the page load it was typed in: a reload empties every box and says nothing about this one.
+    if (typed) (state.typed ??= {})[key] = String(obs.document_id ?? "");
+    else if (state.typed) delete state.typed[key];
     (state.writeValues ??= {})[key] = choiceState(el) ?? el.value ?? "";
   };
 
@@ -86,6 +89,17 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
     if (!el || el.user_edited || !String(el.value ?? "").trim()) return;
     (state.writeValues ??= {})[identity(obs, el)] = choiceState(el) ?? el.value ?? "";
   };
+
+  /** Labels of text boxes that showed the text the agent typed and are blank now, each reported once per write. A lost pick is not one: it can be picked again. */
+  const droppedText = (state: any, obs: any): string[] => obs.elements.filter((el: any) => {
+    if (!["textbox", "combobox"].includes(el.role) || el.user_edited || el.disabled || String(el.value ?? "").trim()) return false;
+    const key = identity(obs, el);
+    const typedIn = state.typed?.[key];
+    if (typedIn === undefined) return false;
+    delete state.typed[key];
+    if (typedIn !== String(obs.document_id ?? "")) return false;
+    return !isSkipped(state, obs, el);
+  }).map((el: any) => String(el.name ?? "").slice(0, 200));
 
   /** Required fields still empty, leaving out what the user took on, human checks and attachments when no file is available. */
   const missingRequired = (obs: any, state: any) => scanFields(obs).missing.filter((field: any) => {
@@ -218,5 +232,5 @@ export function createGuards({ profile, job }: { profile: any; job?: any; allowD
 
   /** Whether a field (or a pick-one question) still waits for an answer. */
   const open = (obs: any, el: any) => (grouped(el) ? !el.disabled && !el.submit_like && !chosenIn(obs, el) : empty(el));
-  return { vet, open, skip, recordAnswer, noteWrite, noteAttempt, missingRequired, emptyOptional, identity, groupKey, isSkipped, formRoles: FORM_ROLES, botCheck: (el: any) => BOT_CHECK.test(`${el?.group ?? ""} ${el?.name ?? ""}`) };
+  return { vet, open, skip, recordAnswer, noteWrite, noteAttempt, droppedText, missingRequired, emptyOptional, identity, groupKey, isSkipped, formRoles: FORM_ROLES, botCheck: (el: any) => BOT_CHECK.test(`${el?.group ?? ""} ${el?.name ?? ""}`) };
 }
