@@ -983,6 +983,19 @@ test("a required field the user left blank on the page can be asked about, and t
   assert.equal(plan.actions[0].text, "Python");
 });
 
+test("a reply that is one of the field's own options is presented as an answer, even when it reads like declining", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "Veteran status?", ref: "e1" })] },
+    { tool_calls: [call("select_option", { ref: "e1", text: "I don't wish to answer" })] },
+  );
+  const step = make(request);
+  const obs = (id) => observation([el("e1", "select", "Veteran Status", { required: false, options: ["I am a veteran", "I don't wish to answer"] })], { observation_id: id });
+  await step(body(obs("obs-1")));
+  const plan = await step(body(obs("obs-2"), { user_reply: "I don't wish to answer" }));
+  assert.match(seen.at(-1).look.results[0].content, /one of the field's own options is an answer/);
+  assert.equal(plan.actions[0].text, "I don't wish to answer");
+});
+
 test("an answer the page accepts is not asked for again", async () => {
   const { request, seen } = scripted(
     { tool_calls: [call("ask_user", { question: "What mobile number should I use?", ref: "e1" })] },
