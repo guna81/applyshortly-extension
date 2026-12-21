@@ -154,6 +154,11 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
             else st.unverified[item.ref] = true;
           }
           if (["type", "select"].includes(item.type) && !(r.ok !== false && shown?.verified === true)) guards.noteAttempt(st.gs, obs, item.ref);
+          if (fresh && ["type", "select"].includes(item.type) && !pendingPicker) {
+            const id = guards.identity(obs, fresh);
+            st.notTaken = (st.notTaken ?? []).filter((key: string) => key !== id);
+            if (r.ok === false || (shown?.verified === false && !shown?.changed)) st.notTaken.push(id);
+          }
           const acceptedWrite = r.ok !== false && !pendingPicker && (
             (item.type === "upload")
             || (["type", "select", "check"].includes(item.type) && (shown?.verified === true || shown?.changed === true))
@@ -201,7 +206,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           });
           guards.recordAnswer(st.gs, obs, p.ref, body.user_reply);
           // The field's identity from when it was asked: refs can shift when the page changes before the reply arrives.
-          st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000), ...(el?.invalid || el?.error ? { replacement: true } : {}) });
+          st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000), ...(el && rejectedValue(obs, el) ? { replacement: true } : {}) });
           content = `The user replied: ${JSON.stringify(cut(body.user_reply, 1000))}. If this answers the pending question, use it: a reply that is one of the field's own options is an answer to select, even one like "I don't wish to answer" (and if it declines without naming an option or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). When writing a plain answer and another independent open question follows, emit the write and ask_user for the next question together in this turn unless it is a search/typeahead picker or may reveal a conditional follow-up. If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
         } else {
           content = body.user_message ? "The user sent a conversational message, not a field answer. Respond to that message; do not record it as an answer or fill the pending field from it." : "The user pressed Continue without answering (they may have dealt with it on the page). Look at the page again.";
@@ -480,6 +485,10 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     return st.answered.filter((a: any) => a.ref === ref || (id !== null && a.id === id) || (group !== null && a.group === group));
   };
 
+  /** The page shows an error for the field, or a write to it failed and left it blank. */
+  const rejectedValue = (obs: any, el: any) => Boolean(el.invalid || el.error)
+    || (!String(el.value ?? "").trim() && (st.notTaken ?? []).includes(guards.identity(obs, el)));
+
   const checkQuestion = (args: any, obs: any) => {
     let text = cut(args.question, 1000).trim();
     if (!text) return { error: "ask_user needs the question text." };
@@ -489,9 +498,9 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     if (st.asked.includes(questionKey(text))) { const given = st.answered.find((a: any) => a.key === questionKey(text)); return { error: given ? `You already asked this and the user answered: ${JSON.stringify(given.answer)}. Use it.` : "You already asked this. Do not ask the same question again; leave the field or call done." }; }
     if (target && guards.isSkipped(st.gs, obs, target)) return { error: "The user said they will fill that themselves on the page: do not ask about it." };
     // An answer the page rejects is not settled: only the user can give another one. Asked for once, then the field is theirs.
-    const rejected = Boolean(target?.invalid || target?.error);
+    const rejected = rejectedValue(obs, target);
     if (rejected && answersFor(obs, target.ref).some((a: any) => a.replacement)) return { error: "The page also rejects the replacement the user gave. Do not ask again: continue with the other fields, then call done with this ref in declined and name the field in the summary." };
-    if (target && !rejected && st.gs.answers[guards.identity(obs, target)] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[guards.identity(obs, target)])}. Use it.` };
+    if (target && !rejected && st.gs.answers[guards.identity(obs, target)] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[guards.identity(obs, target)])}. Use it. If the page does not take it, you may ask once for another answer, saying what the field needs.` };
     const stillBlank = Boolean(target?.required) && guards.missingRequired(obs, st.gs).some((f: any) => f.ref === target.ref);
     if (target && !guards.open(obs, target) && !rejected && !stillBlank) return { error: "That field already has an answer. Look at the snapshot, then continue with what is still empty." };
     if (st.questions >= MAX_QUESTIONS) return { error: "Enough questions were asked in this run. Leave the remaining fields for the user's review and call done." };

@@ -7,6 +7,9 @@
 - An option such as "I don't wish to answer" counts as an answer
   - `extension/src/agent-based/form-agent.ts`: the message that carries the user's reply says that one of the field's own options is an answer to select, even when it reads like declining.
   - Checked live: an optional self-identification question on a Greenhouse form, left blank before, is filled.
+- An answer the page does not take can be asked for once more
+  - `extension/src/agent-based/form-agent.ts`: when a write of the user's answer fails and the field stays blank (for example "30 days" in a date box), the answer counts as rejected, as for values the page marks invalid. If the second answer fails too, the field goes to the user.
+  - Checked with a real model on the multi-step practice page with a date box.
 
 ## Tests
 

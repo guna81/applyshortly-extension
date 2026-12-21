@@ -983,6 +983,34 @@ test("a required field the user left blank on the page can be asked about, and t
   assert.equal(plan.actions[0].text, "Python");
 });
 
+test("an answer the page does not take leaves the field blank: the agent may ask once for another, then the field is the user's", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "What is your earliest start date?", ref: "e1" })] },
+    { tool_calls: [call("ask_user", { question: "Which calendar date?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "30 days" })] },
+    { tool_calls: [call("ask_user", { question: "The field needs a calendar date. Which one?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "in a month" })] },
+    { tool_calls: [call("ask_user", { question: "Any other date?", ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please set the start date on the page.", declined: ["e1"] })] },
+  );
+  const step = make(request);
+  const blank = (id) => observation([el("e1", "textbox", "Earliest start date")], { observation_id: id });
+  const failed = (plan) => ({ results: [{ index: 0, ok: false, command_id: plan.actions[0].command_id, detail: "That isn't a valid date.", result: { value_after: "" } }] });
+  await step(body(blank("obs-1")));
+  const first = await step(body(blank("obs-2"), { user_reply: "30 days" }));
+  assert.match(seen[2].look.results[0].content, /already answered this: "30 days".*may ask once/, "the answer is tried on the page before another is asked for");
+  assert.equal(first.actions[0].text, "30 days");
+  const again = await step(body(blank("obs-3"), failed(first)));
+  assert.equal(again.status, "ask_user");
+  assert.match(again.question.text, /calendar date/);
+  const second = await step(body(blank("obs-4"), { user_reply: "in a month" }));
+  assert.equal(second.actions[0].text, "in a month");
+  const plan = await step(body(blank("obs-5"), failed(second)));
+  assert.match(seen.at(-1).look.results[0].content, /rejects the replacement the user gave.*declined/);
+  assert.equal(plan.status, "ready_for_review");
+  assert.deepEqual(plan.unresolved.filter((f) => f.required).map((f) => f.label), ["Earliest start date"]);
+});
+
 test("a reply that is one of the field's own options is presented as an answer, even when it reads like declining", async () => {
   const { request, seen } = scripted(
     { tool_calls: [call("ask_user", { question: "Veteran status?", ref: "e1" })] },
