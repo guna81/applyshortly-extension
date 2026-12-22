@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { build } from "esbuild";
 import { readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -24,10 +24,12 @@ function findTsFiles(dir) {
   return results;
 }
 
-const tsFiles = findTsFiles(srcDir);
 const args = process.argv.slice(2);
 const jsonMode = args.includes("--json");
 const outDir = args.find((a) => !a.startsWith("--")) || join(root, "dist/extension/src");
+const inPlace = resolve(outDir) === resolve(srcDir);
+const langgraphEntry = join(srcDir, "agent-based/langgraph.ts");
+const tsFiles = findTsFiles(srcDir).filter((file) => inPlace || file !== langgraphEntry);
 
 if (tsFiles.length === 0) {
   if (jsonMode) process.stdout.write("{}");
@@ -43,6 +45,22 @@ const result = await build({
   target: "es2022",
   logLevel: "error",
 });
+
+// Chrome cannot resolve bare npm specifiers like "@langchain/langgraph/web", so any non-in-place
+// build must emit the bundled LangGraph module rather than the unbundled shim.
+if (!jsonMode && !inPlace) {
+  await build({
+    entryPoints: [langgraphEntry],
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: "chrome120",
+    minify: true,
+    legalComments: "none",
+    outfile: join(outDir, "agent-based/langgraph.js"),
+    logLevel: "error",
+  });
+}
 
 if (jsonMode) {
   const map = {};
