@@ -43,6 +43,7 @@
       attentionKey: null, // what last opened it, so the user closing it keeps it closed until something new needs them
       launcher: false, // an application form was found: the Apply button shows while the sidebar is closed
       launcherHidden: false, // its × during a run: hidden until the sidebar opens again
+      jobApplyHidden: false, // its × on a job page's Apply button: hidden until the page moves to another job
       edgePos: null, // {top} where the user dragged the Apply button (kept in the extension's storage)
       confirmSubmit: false,
       autoApply: false, // the run's switches (chips under the main button); kept in storage so the popup and every tab agree
@@ -192,6 +193,12 @@
         min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
       .quick button:hover:not(:disabled) { background: var(--accent-soft); }
       .quick button:disabled { opacity: .6; cursor: default; }
+      .quick-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-top: 6px; min-width: 0; max-width: 100%; }
+      .quick-actions button { font: inherit; font-size: 12px; padding: 2px 0; cursor: pointer;
+        border: 0; border-radius: 4px; background: transparent; color: var(--muted);
+        text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 2px; }
+      .quick-actions button:hover:not(:disabled) { color: var(--fg); text-decoration-color: currentColor; }
+      .quick-actions button:disabled { opacity: .5; cursor: default; }
       .thinking { align-self: flex-start; padding-left: 32px; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
       .thinking .spin { width: 14px; height: 14px; }
       .composer { padding: 10px 12px; border-top: 1px solid var(--line); }
@@ -305,7 +312,6 @@
       .tab .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
       .tabs-wrap + .run-hero, .tabs-wrap + .body, .match + .body, .run-hero + .body { border-top: 0; }
       .run-hero { padding: 10px 14px; border-bottom: 1px solid var(--line); }
-      .tabpane-intro { margin: 4px 2px; color: var(--muted); font-size: 13px; }
       .body > .busy { border-top: 0; padding: 8px 2px; }
       /* The Chat tab's one next step, pinned above the message box: Autofill, Pause, Submit; then this application's options. */
       .act { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-top: 1px solid var(--line); background: var(--sunk); }
@@ -322,12 +328,23 @@
       .body.prefill .ready-list { margin: 0; }
       .pre { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; }
       .pre-icon { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 6px; border-radius: 14px; background: var(--accent-soft); color: var(--accent); }
+      .pre-icon.muted { background: var(--soft); color: var(--muted); border: 1px solid var(--line); }
       .pre-icon svg { width: 24px; height: 24px; }
+      .pre-pill { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 4px; padding: 4px 10px; border-radius: 99px;
+        background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; }
+      .pre-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+      .pre-pill.good { background: var(--good-soft); color: var(--good); }
+      .pre-pill.warn { background: var(--warn-soft); color: var(--warn); }
       .pre-title { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
       .pre-text { margin: 0; max-width: 300px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+      .pre-acts { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 320px; margin: 2px auto 0; }
+      button.b.act-sub { width: 100%; padding: 9px 14px; border-radius: 10px; font-size: 13.5px; font-weight: 550;
+        background: var(--soft); border-color: var(--line); color: var(--fg); }
+      button.b.act-sub:hover:not(:disabled) { background: var(--hover); }
+      .pre-acts button.b.ghost { align-self: center; font-size: 12.5px; font-weight: 550; padding: 6px 10px; }
+      .pre-acts button.b.ghost:hover:not(:disabled) { background: var(--soft); }
       .pre-foot { margin: -4px 0 0; text-align: center; color: var(--muted); font-size: 12px; }
       .pre-foot.on { color: var(--warn); }
-      .msg + button.b.act-go { margin-top: 10px; }
       .opts { display: flex; flex-wrap: wrap; gap: 5px; }
       .opt { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 10px 4px 6px; border-radius: 99px;
         border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
@@ -775,13 +792,26 @@
       view.jobOpen = false;
       if (view.launcher) return render(); // back to the Apply button
       ctl.dismissLauncher?.();
+      if (launcherWanted()) return render(); // back to the job page's Apply button
       removeHost();
     }
 
-    /** The Apply button shows while the sidebar is closed, on a page with an application form (or a run going on in it). */
-    const launcherWanted = () => active() ? !view.launcherHidden : view.launcher;
+    /**
+     * On a job page with no application form, the Apply button floats on the same edge once the
+     * match score is final ("Apply · 82% match"). A click starts a run, which opens the job's
+     * application form (behind its Apply button or in a pop-up) and fills it.
+     */
+    function jobApplyScore() {
+      if (active() || view.launcher || view.jobApplyHidden || !jobShown()) return null;
+      if (ctl.job.status !== "ready" || ctl.job.busy?.kind === "score") return null; // the AI score replaces the estimate first
+      const m = J.cardModel(ctl.job.data);
+      return m.status === "filtered" ? null : m.score;
+    }
 
-    /** Opens the sidebar from the Apply button. */
+    /** The Apply button shows while the sidebar is closed: on a page with an application form (or a run going on in it), and on a job page once its score is final. */
+    const launcherWanted = () => active() ? !view.launcherHidden : view.launcher || jobApplyScore() != null;
+
+    /** Reopens the sidebar from the floating button during a run. */
     function openFromLauncher() {
       Object.assign(view, { jobOpen: true, minimized: false, launcherHidden: false });
       render();
@@ -791,29 +821,41 @@
 
     /**
      * The Apply button, with the match score when there is one. Docked to the right edge and
-     * dragged up or down (the place is kept); a click opens the sidebar; × hides it on this page.
+     * dragged up or down (the place is kept); a click starts filling (or reopens the sidebar
+     * during a run); × hides it on this page.
      */
     function launcherButton() {
-      const m = jobShown() && ctl.job?.data ? J.cardModel(ctl.job.data) : null;
-      const score = m && m.status !== "filtered" ? m.score : null;
       const run = active();
+      const jobPage = !run && !view.launcher; // a job page with no form: the run opens its application form first
+      const m = jobShown() && ctl.job?.data ? J.cardModel(ctl.job.data) : null;
+      const score = jobPage ? jobApplyScore()
+        : ctl.job?.busy?.kind !== "score" && m && m.status !== "filtered" ? m.score : null;
       const label = !run ? "Apply" : agentBusy() || view.busy ? "Applying…" : "Review";
       const top = Number.isFinite(view.edgePos?.top) ? Math.min(Math.max(view.edgePos.top, 8), Math.max(8, innerHeight - 56)) : null;
       const entering = !root.querySelector(".launcher");
       const box = el("div", { class: `launcher${entering ? " enter" : ""}`, role: "group", "aria-label": "ApplyShortly",
         style: top != null ? `top:${top}px;bottom:auto` : null });
       let dragged = false;
-      const go = el("button", { type: "button", class: "launcher-go",
-        "aria-label": `${label}${score != null ? `, ${score}% match` : ""}. Open the ApplyShortly sidebar`,
-        onclick: () => { if (dragged) { dragged = false; return; } openFromLauncher(); } },
-      icon(LOGO), label,
-      score != null ? [el("span", { class: "launcher-sep", "aria-hidden": "true" }),
-        el("span", { class: "launcher-pct", "aria-hidden": "true" }, `${score}% `, el("small", {}, "match"))] : null);
-      const hide = el("button", { type: "button", class: "launcher-close", "aria-label": "Hide the Apply button on this page", title: "Hide on this page",
+      const pct = score != null ? el("span", { class: "launcher-pct", "aria-hidden": "true" }, `${score}% `, el("small", {}, "match")) : null;
+      const go = el("button", { type: "button", class: `launcher-go${jobPage ? " job" : ""}`,
+        "aria-label": `${label}${score != null ? `, ${score}% match` : ""}. ${run ? "Open the ApplyShortly sidebar"
+          : jobPage ? "Open this job's application form and fill it with ApplyShortly" : "Start filling this form with ApplyShortly"}`,
+        onclick: () => {
+          if (dragged) { dragged = false; return; }
+          if (active()) return openFromLauncher();
+          view.jobOpen = false;
+          void ctl.launch?.();
+        } },
+      icon(LOGO), label, pct ? [el("span", { class: "launcher-sep", "aria-hidden": "true" }), pct] : null);
+      const hide = el("button", { type: "button", class: "launcher-close",
+        "aria-label": "Hide the Apply button on this page", title: "Hide on this page",
         onclick: () => {
           if (active()) { view.launcherHidden = true; return render(); }
-          view.launcher = false;
-          ctl.dismissLauncher?.();
+          view.jobApplyHidden = true;
+          if (!jobPage) {
+            view.launcher = false;
+            ctl.dismissLauncher?.();
+          }
           removeHost();
         } }, "×");
       box.append(go, hide);
@@ -902,13 +944,23 @@
         : completed ? "Ready for your review"
         : working ? (agent.status === "waiting" ? "Needs you" : agent.status === "paused" ? "Paused" : "Working through the form…")
         : summary.headline;
-      // The page scan is not repeated while the agent works: use the agent's own live count until it is.
-      const filledCount = agent?.filled_count ?? 0;
+      // Keep the numerator and denominator on a single consistent source so the ratio never mixes
+      // all-fields scan counts with required-only summary counts.
+      const filledCount = agent?.filled_count ?? (Array.isArray(agent?.filled) ? agent.filled.length : 0);
+      const agentTotal = agent?.field_total ?? 0;
+      const agentAnswered = agent?.field_answered ?? 0;
       // Before the agent has read the form, the page's own quick count stands in.
-      const early = working && !summary.total && !agent?.field_total ? ctl.pageCount : null;
-      const total = (missing ? Math.max(summary.total, agent?.field_total ?? 0, agent?.readiness?.total ?? 0, missing) : summary.total) || (working || completed ? agent?.field_total || early?.total || 0 : 0);
-      const live = working ? Math.max(summary.answered, filledCount, agent?.field_answered ?? 0, early?.answered ?? 0) : completed ? Math.max(summary.answered, agent?.field_answered ?? 0, filledCount) : summary.answered;
-      const done = full && total ? total : total ? Math.min(live, total - missing) : live;
+      const early = working && !summary.total && !agentTotal ? ctl.pageCount : null;
+      const useSummary = summary.total > 0 && (!working || !agentTotal);
+      const useAgent = !useSummary && (working || completed) && agentTotal > 0;
+      const total = useSummary
+        ? (missing ? Math.max(summary.total, agent?.readiness?.total ?? 0, missing) : summary.total)
+        : useAgent ? (missing ? Math.max(agentTotal, agent?.readiness?.total ?? 0, missing) : agentTotal)
+        : (early?.total ?? 0);
+      const live = useSummary ? summary.answered
+        : useAgent ? agentAnswered
+        : (early?.answered ?? filledCount);
+      const done = full && total ? total : total ? Math.min(live, Math.max(0, total - missing)) : live;
       const pct = full ? 100 : total ? Math.round((done / total) * 100) : 0;
       const reading = busy && !full && !total && !filledCount;
       const unknownTotal = busy && !full && !total && filledCount > 0;
@@ -984,7 +1036,8 @@
         if (line.role === "user") return void log.append(el("div", { class: "bubble user" }, line.text));
         // Like the website's chat: a bot avatar, the message, what it filled, then the question it asks.
         const q = line.question;
-        const last = i === lines.length - 1 && line.choices?.length;
+        const isLast = i === lines.length - 1;
+        const last = isLast && line.choices?.length;
         const listed = last && (line.choices.length > 4 || line.choices.some((c) => String(c).length > 60));
         const shown = listed ? choiceMatches(line.choices, ctl.chat.draft) : null;
         const quick = last
@@ -992,6 +1045,10 @@
             line.choices.map((c, n) => el("button", { type: "button", hidden: shown ? !shown[n] : false, disabled: ctl.chat.pending || agentBusy(), onclick: () => void ctl.askAssistant(c) }, c))),
           // A long list can hide its last options below the fold: say how many there are, and that typing narrows it.
           listed && line.choices.length > 6 ? el("p", { class: "quick-hint" }, `${line.choices.length} options. Scroll, or type below to filter.`) : null]
+          : null;
+        const actionsRow = isLast && line.actions?.length
+          ? el("div", { class: "quick-actions", role: "group", "aria-label": "Other actions" },
+            line.actions.map((a) => el("button", { type: "button", disabled: ctl.chat.pending || agentBusy(), onclick: () => void ctl.askAssistant(a) }, a)))
           : null;
         log.append(el("div", { class: line.step ? "turn step-turn" : "turn" },
           el("span", { class: "avatar" }, icon(BOT)),
@@ -1002,7 +1059,7 @@
               q.step ? el("p", { class: "step" }, q.step) : null,
               el("p", { class: "label" }, q.label),
               q.note ? el("p", { class: "note" }, q.note) : null,
-              quick) : quick,
+              quick, actionsRow) : [quick, actionsRow],
             line.warnings?.map((w) => el("p", { class: "warn" }, w)))));
       });
       if (ctl.chat.pending) log.append(el("div", { class: "thinking", role: "status" }, el("span", { class: "spin" }), "Thinking…"));
@@ -1340,7 +1397,7 @@
           btn("Not yet", () => { view.confirmSubmit = false; render(); }, "ghost"));
       }
       // Submit runs the guarded flow: enabled only when every required answer is in (the note and
-      // the tooltip say what's missing), then clicks the form's own Submit after a countdown the user can cancel.
+      // the tooltip say what's missing), then clicks the form's own Submit without a countdown.
       const why = P.autoApplyBlockers(results, ctl.state.ctx.app, ctl.state.readiness ?? ctl.agent?.readiness, ctl.state.captchaPending);
       const stopped = Boolean(ctl.agent && ["stopped", "failed"].includes(ctl.agent.status));
       if (stopped) why.push("The form agent stopped before completing its review");
@@ -1351,9 +1408,9 @@
             btn("Resume", () => void ctl.resumeAgent(), "primary"))
           : why.length ? el("small", { class: "submit-hint" }, `${why[0]}.`) : null,
         ctl.state.appId != null ? btn("Already submitted", () => { view.confirmSubmit = true; render(); }, "ghost submit-main secondary") : el("span", { class: "grow" }),
-        btn("Submit", () => void ctl.autoApply(), "primary submit-main", {
+        btn("Submit", () => void ctl.autoApply(false, { skipCountdown: true }), "primary submit-main", {
           disabled: why.length > 0,
-          title: why.length ? `Not ready: ${why.join(". ")}.` : `Clicks the form's Submit button for you after a ${ctl.AUTO_APPLY_DELAY_S}-second countdown.`,
+          title: why.length ? `Not ready: ${why.join(". ")}.` : "Clicks the form's Submit button for you.",
         }));
     }
 
@@ -1389,7 +1446,7 @@
     }
 
     /** What the Chat tab shows before and after the conversation: starting, a failed start, or the result. */
-    function chatPane(body, { run, form, results }) {
+    function chatPane(body, { run, form, results, blocked }) {
       if (view.busy) return void body.append(el("div", { class: "busy", role: "status" }, el("span", { class: "spin" }), view.busy));
       if (view.error) {
         const e = view.error;
@@ -1411,9 +1468,7 @@
           ctl.state?.ctx?.baseUrl ? btn("Open ApplyShortly", () => window.open(`${ctl.state.ctx.baseUrl}/applications`, "_blank", "noopener"), "primary") : null));
       }
       if (run) return void body.append(chatView(results));
-      const fillBtn = () => btn("Fill this form", () => { view.jobOpen = false; void ctl.launch?.(); }, "primary act-go");
-      const blocked = accountNotice();
-      if (blocked) return void body.append(blocked, ...(form ? [fillBtn()] : []));
+      if (blocked) return void body.append(blocked);
       const app = view.account?.app;
       // A form on the page: what happens next, the form and profile at a glance, then the Fill button, centred in the pane.
       if (form) {
@@ -1424,20 +1479,29 @@
           el("p", { class: "pre-text" }, "Fills what your profile already knows, then asks you about anything else, one question at a time.")));
         const ready = readyList();
         if (ready) body.append(ready);
-        body.append(fillBtn());
+        body.append(btn("Fill this form", () => { view.jobOpen = false; void ctl.launch?.(); }, "primary act-go"));
         body.append(el("p", { class: view.autoApply ? "pre-foot on" : "pre-foot" }, view.autoApply
           ? "Auto submit is on: it submits after a countdown you can cancel, once every required answer is in."
           : "You review everything before it's submitted."));
         return;
       }
-      if (app) {
-        body.append(el("p", { class: "tabpane-intro" }, `This job is in ApplyShortly${app.status ? ` (${app.status.replace(/_/g, " ")})` : ""}.`));
-      }
-      body.append(el("p", { class: "tabpane-intro act-note" }, "To apply, open the job's application form (its Apply button). ApplyShortly offers to fill it there."));
-      body.append(el("div", { class: "acts" },
-        btn("Fill this page anyway", () => void ctl.launch?.(), ""),
-        !jobShown() ? btn("Check my match for this page", () => void ctl.jobAct?.("check"), "") : null,
-        !app ? btn("Add this job to ApplyShortly", () => void ctl.send({ type: "openAddJob" }).catch(() => {}), "ghost") : null));
+      body.classList.add("prefill");
+      const rawStatus = app?.status ? app.status.replace(/_/g, " ") : "";
+      const statusLabel = rawStatus ? rawStatus[0].toUpperCase() + rawStatus.slice(1) : "";
+      const pillTone = !app?.status ? ""
+        : /^(submitted|applied|interview|offer)/i.test(app.status) ? " good"
+          : /^(needs_|failed|blocked|paused)/i.test(app.status) ? " warn" : "";
+      body.append(el("div", { class: "pre" },
+        el("div", { class: "pre-icon muted", "aria-hidden": "true" }, icon(FORM)),
+        app ? el("span", { class: `pre-pill${pillTone}` }, statusLabel ? `In ApplyShortly · ${statusLabel}` : "In ApplyShortly") : null,
+        el("h2", { class: "pre-title" }, "Open the application form"),
+        el("p", { class: "pre-text act-note" }, "To apply, open the job's application form (its Apply button). ApplyShortly offers to fill it there.")));
+      body.append(el("div", { class: "pre-acts" },
+        !jobShown() ? btn("Check my match for this page", () => void ctl.jobAct?.("check"), "primary act-go") : null,
+        btn("Fill this page anyway", () => void ctl.launch?.(), "act-sub"),
+        app
+          ? btn("Open in ApplyShortly", () => void ctl.send({ type: "openApplications" }).catch(() => {}), "ghost")
+          : btn("Add this job to ApplyShortly", () => void ctl.send({ type: "openAddJob" }).catch(() => {}), "ghost")));
     }
 
     /** Before Autofill: the form's size and whether the profile is ready, from what the sidebar already knows. */
@@ -1506,7 +1570,7 @@
         el("section", { class: "set-sec" },
           el("h3", {}, "On pages"),
           row("autoShowLauncher", "Apply button on forms", "Shows an Apply button on pages with a job application form"),
-          row("autoCheckJobs", "Match score on job pages", "Checks job postings you open against your profile"),
+          row("autoCheckJobs", "Match score on job pages", "Checks job postings you open against your profile and shows an Apply button with the score"),
           btn(`Never show on ${location.hostname.replace(/^www\./, "")}`, () => { view.jobOpen = false; ctl.hideLauncher?.("site"); removeHost(); }, "ghost hide-site")),
         el("div", { class: "acts" },
           btn("Open ApplyShortly", () => void ctl.send({ type: "openApplications" }).catch(() => {}), "primary"),
@@ -1554,10 +1618,11 @@
         p.append(hero);
       }
 
+      const blocked = tab === "chat" && !run && !view.busy && !view.error ? accountNotice() : null;
       const body = el("div", { class: `body ${tab}-pane`, id: "pane", role: "tabpanel", "aria-labelledby": `tab-${tab}` });
       if (tab === "tailor") body.append(...[jobActionError(), ctl.job?.data ? jobTailor() : null].filter(Boolean));
       else if (tab === "settings") settingsPane(body);
-      else chatPane(body, { run, form, results });
+      else chatPane(body, { run, form, results, blocked });
       p.append(body);
       // A reply replacing "Thinking…" counts as new, so the chat scrolls to show all of it.
       const seen = `${ctl.chat.lines.length}:${ctl.chat.pending}`;
@@ -1579,7 +1644,7 @@
           const next = runActions(results);
           if (next) act.append(next);
         }
-        const opts = runOptions(form || (run && !ctl.submittedReported && !isPostingGone()));
+        const opts = runOptions((form && !blocked) || (run && !ctl.submittedReported && !isPostingGone()));
         if (opts) act.append(opts);
         if (act.childNodes.length) p.append(act);
       }
@@ -1607,11 +1672,12 @@
       const typing = typingIn ? focused.selectionStart : null;
       const prevScroll = root.querySelector(".body")?.scrollTop ?? 0;
       const app = ctl.state?.ctx?.app;
+      const tracked = app ?? view.account?.app;
       const results = ctl.state?.results ?? [];
       const summary = P.summarize(results, { submitted: ctl.submittedReported });
       const job = jobShown() ? ctl.job.data : null;
-      const title = app?.title || job?.title || document.title || "ApplyShortly";
-      const subtitle = [app?.company_name || job?.company, ctl.state && ctl.state.appId == null ? "Not tracked in ApplyShortly" : null]
+      const title = app?.title || job?.title || tracked?.title || document.title || "ApplyShortly";
+      const subtitle = [app?.company_name || job?.company || tracked?.company_name, ctl.state && ctl.state.appId == null ? "Not tracked in ApplyShortly" : null]
         .filter(Boolean).join(" · ");
 
       const wrap = el("div", { class: "wrap", "data-theme": view.theme === "light" || view.theme === "dark" ? view.theme : null });
@@ -1623,8 +1689,8 @@
       }
       view.attentionKey = needs;
 
-      // The sidebar; or, closed on a page with an application form, the Apply button; or nothing.
-      // A job page without a form shows its score on the toolbar icon only.
+      // The sidebar; or, closed on a page with an application form, the Apply button; on a job page
+      // without a form, its match score (also on the toolbar icon); or nothing.
       if (active() ? view.minimized : !view.jobOpen) {
         if (!launcherWanted()) { removeHost(); return; }
         pushPage(false);
@@ -1679,7 +1745,7 @@
         view.error = P.friendlyError(err.message, err.status, ctl.state?.ctx?.baseUrl, err.code, err.runId);
         render();
       },
-      /** A form was found: the Apply button shows on the right edge (the setting "Apply button on forms"); a click opens the sidebar. */
+      /** A form was found: the Apply button shows on the right edge (the setting "Apply button on forms"); a click starts filling. */
       async showLauncher() {
         const token = ++launcherToken;
         try { await loadPrefs(); } catch { /* keep system theme */ }
@@ -1724,7 +1790,7 @@
       },
       /** The job card changed (a check, a score, a tailoring action), or the page moved to another job. */
       jobChanged({ fresh = false }: { fresh?: boolean } = {}) {
-        if (fresh) Object.assign(view, { jobDismissed: false, jobOpen: sidebarOpen(), tab: null, matchOpen: false });
+        if (fresh) Object.assign(view, { jobDismissed: false, jobApplyHidden: false, jobOpen: sidebarOpen(), tab: null, matchOpen: false });
         const other = view.launcher || view.busy || view.error || ctl.state?.ctx || ctl.agent || ctl.submittedReported;
         if (!jobShown() && !other) { view.jobOpen = false; removeHost(); return; }
         if (other && !host?.isConnected) return; // a panel the user closed stays closed

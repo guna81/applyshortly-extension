@@ -246,6 +246,13 @@
     if (status === 429) return { text: "Too many checks right now. Try again in a minute.", action: "retry" };
     if (status === 503) return { text: "The AI is unavailable. Try again shortly.", action: "retry" };
     if (status === 422) return { text: clean(err?.message) || "Couldn't read this job's details.", action: null };
+    if (status === 404) {
+      const msg = clean(err?.message);
+      if (!msg || /^not found$/i.test(msg)) {
+        return { text: "Job match checking isn't available on this ApplyShortly server yet.", action: null };
+      }
+      return { text: msg, action: null };
+    }
     if (status === 409 && /work history/i.test(String(err?.message))) return { text: "Add your work history to your profile first.", action: "profile" };
     if (status === 409 && /profile/i.test(String(err?.message))) return { text: "Finish your profile on ApplyShortly first.", action: "settings" };
     return { text: clean(err?.message) || "Something went wrong.", action: "retry" };

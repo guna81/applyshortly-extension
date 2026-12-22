@@ -126,6 +126,14 @@ test("card errors name what to do: credits, sign-in, retry", () => {
   assert.equal(J.errorText({ status: 401 }).action, "settings");
   assert.equal(J.errorText({ status: 503 }).action, "retry");
   assert.equal(J.errorText({ status: 429 }).action, "retry");
+  assert.deepEqual({ ...J.errorText({ status: 404, message: "Not Found" }) }, {
+    text: "Job match checking isn't available on this ApplyShortly server yet.",
+    action: null,
+  });
+  assert.deepEqual({ ...J.errorText({ status: 404, message: "Nothing tailored for this job yet." }) }, {
+    text: "Nothing tailored for this job yet.",
+    action: null,
+  });
 });
 
 // ---- background half ----

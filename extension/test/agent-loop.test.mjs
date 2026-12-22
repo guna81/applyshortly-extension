@@ -833,6 +833,26 @@ test("a dropdown with no match is closed with Escape only when its own list is o
   assert.deepEqual(driver.calls.filter((c) => c[0] === "press"), [["press", "Escape"]]);
 });
 
+test("a model pick takes the single suggestion a search narrowed a role-less list to, and only an exact one", async () => {
+  class Single extends FakeDriver {
+    async call(frame, name, ...args) {
+      if (name === "matchOption") return { ok: false, options: [] };
+      if (name === "scrollOptions") return false;
+      if (name === "typedSuggestion") return args[1] === "FastAPI" ? { ok: true, ref: "only", text: "FastAPI" } : { ok: false };
+      if (name === "box" && args[0] === "only") this.committed = "FastAPI";
+      return super.call(frame, name, ...args);
+    }
+  }
+  const pick = async (text) => {
+    const driver = new Single({ top: () => frameObs([{ ref: "1", role: "textbox", name: "Skill Set" }]) });
+    driver.committed = "";
+    const { refs, frames } = await observeTab(driver);
+    return execute(driver, refs, frames, { type: "select", ref: "0.1", text, command_id: "c1" }, async () => null, true);
+  };
+  assert.deepEqual(await pick("FastAPI"), { matched: "FastAPI", committed: "FastAPI", verified: true });
+  await assert.rejects(pick("Fast"), /No option matches "Fast"/);
+});
+
 test("select retries once when the first open shows no options, and opens the list again if it closed", async () => {
   class Slow extends FakeDriver {
     asked = 0;
@@ -1261,6 +1281,33 @@ test('reading picker choices clears only an uncommitted filter, preserving selec
   }
 });
 
+test("reading picker choices marks its own clicks and keys as the agent's, so the field is not locked as edited by the user", async () => {
+  // The page records trusted input outside this window as the user's own edit. Clearing a search that matched
+  // nothing used to lock a blank Location: the agent could neither ask about it nor fill it.
+  for (const expanded of [false, true]) {
+    let typed = "Austin, Texas, United States";
+    let executing = false;
+    let listOpen = expanded;
+    const outside = [];
+    const driver = new FakeDriver({ top: () => frameObs([]) });
+    const baseCall = driver.call.bind(driver);
+    driver.call = async (frame, name, ...args) => {
+      if (name === "executionState") { executing = args[0]; return; }
+      if (name === "typedText") return typed;
+      if (name === "pickerOpen") return listOpen;
+      if (name === "shownChoices") return expanded || !typed ? ["Austin, TX, USA"] : [];
+      return baseCall(frame, name, ...args);
+    };
+    driver.click = async () => { listOpen = true; if (!executing) outside.push("click"); };
+    driver.press = async (key) => { if (key === "Backspace") typed = ""; if (!executing) outside.push(key); };
+    const refs = new Map([["location", { frame: TOP, local: "1" }]]);
+    const choices = await questionChoices(driver, refs, [TOP], { elements: [{ ref: "location", role: "combobox", name: "Location", value: "", expanded }] }, { ref: "location" });
+    assert.deepEqual(choices, ["Austin, TX, USA"]);
+    assert.deepEqual(outside, []);
+    assert.equal(executing, false, "the user's own edits are tracked again afterwards");
+  }
+});
+
 test('a dropdown option is not clicked when its point hits a different control', async () => {
   const driver = new FakeDriver({ top: () => frameObs([]) });
   const baseCall = driver.call.bind(driver);
@@ -1360,6 +1407,21 @@ test("execute marks model-driven formatted writes as changed (not failed), while
 
   const dropped = await execute(makeDriver(""), refs, [TOP], { type: "type", ref: "0.1", text: "~5 years", command_id: "c2" }, async () => null, true);
   assert.deepEqual(dropped, { matched: "~5 years", committed: "", verified: false });
+});
+
+test("execute does not verify an echoed value when the page rejects it", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([]) });
+  const baseCall = driver.call.bind(driver);
+  driver.call = async (frame, name, ...args) => {
+    if (name === "state") return { value: "5550100199", invalid: true, error: "Please enter a valid Mobile." };
+    if (name === "pickerOpen") return false;
+    return baseCall(frame, name, ...args);
+  };
+  const refs = new Map([["0.1", { frame: TOP, local: "1", role: "textbox" }]]);
+  const action = { type: "type", ref: "0.1", text: "5550100199", command_id: "c1" };
+  assert.deepEqual(await execute(driver, refs, [TOP], action, async () => null, true), {
+    matched: "5550100199", verified: false, error: "Please enter a valid Mobile.",
+  });
 });
 
 test("ProgressGuard keeps a failed action's field even if it mutated the DOM, and clears it after a succeeding state change", () => {
@@ -1745,4 +1807,145 @@ test("a run that ends without an outcome is reported once, with why", async () =
   ready.stop();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(reports, [["stopped", "tab_closed"], ["stopped", "cancelled"], ["stopped", "agent_gave_up"]]);
+});
+
+test("observeTab caches driver.offset once per frame and execute wait honors action.ms", async () => {
+  let offsetCalls = 0;
+  const driver = new FakeDriver({
+    top: () => frameObs([
+      { ref: "1", role: "textbox", name: "A", bounds: [1, 2, 100, 20] },
+      { ref: "2", role: "textbox", name: "B", bounds: [1, 30, 100, 20] },
+      { ref: "3", role: "textbox", name: "C", bounds: [1, 60, 100, 20] },
+    ]),
+  });
+  driver.offset = async () => { offsetCalls += 1; return { x: 10, y: 20 }; };
+  const { observation } = await observeTab(driver, { extended: true });
+  assert.equal(offsetCalls, 1);
+  assert.deepEqual(observation.elements[0].bounds, [11, 22, 100, 20]);
+
+  const started = Date.now();
+  await execute(driver, new Map(), [TOP], { type: "wait", ms: 20 }, async () => null);
+  assert.ok(Date.now() - started < 1000, "wait should honor short action.ms instead of sleeping 4000ms");
+});
+
+test("questionChoices reads already-expanded controls without clicking first, including custom textboxes", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([
+    { ref: "1", role: "textbox", name: "LLM comfort", expanded: true },
+  ]) });
+  driver.shown = ["Not comfortable", "Expert"];
+  const { observation, refs, frames } = await observeTab(driver);
+  const got = await questionChoices(driver, refs, frames, observation, { kind: "question", text: "?", ref: "0.1" });
+  assert.deepEqual(got, ["Not comfortable", "Expert"]);
+  assert.deepEqual(driver.calls.filter((c) => c[0] === "click"), []);
+});
+
+test("execute verifies rule-based formatted numeric writes via holdsTyped", async () => {
+  const driver = new FakeDriver({ top: () => frameObs([]) });
+  const baseCall = driver.call.bind(driver);
+  driver.call = async (frame, name, ...args) => {
+    if (name === "committedValue") return "22,00,000";
+    if (name === "pickerOpen") return false;
+    return baseCall(frame, name, ...args);
+  };
+  const refs = new Map([["0.1", { frame: TOP, local: "1", role: "textbox" }]]);
+  const res = await execute(driver, refs, [TOP], { type: "type", ref: "0.1", text: "2200000", command_id: "c1" }, async () => null, false);
+  assert.equal(res.verified, true);
+  assert.equal(res.committed, "22,00,000");
+});
+
+test("controller skips turn-0 and reply/skip screenshots and idle settles, and preserves results across combined write + ask_user", async () => {
+  let salary = "";
+  const settleArgs = [];
+  const driver = new GuardedDriver({
+    top: () => frameObs([
+      { ref: "1", role: "textbox", name: "Salary", value: salary, required: true },
+      { ref: "2", role: "textbox", name: "Notice", value: "", required: true },
+    ], { document_id: "doc" }),
+  });
+  driver.pickerOpen = false;
+  driver.insertText = async (text) => { salary = text; };
+  driver.committed = "90000";
+  const baseCall = driver.call.bind(driver);
+  driver.call = async (frame, name, ...args) => {
+    if (name === "settle") settleArgs.push(args[0]);
+    return baseCall(frame, name, ...args);
+  };
+  const seen = [];
+  const questions = [];
+  let agent;
+  agent = new Agent({
+    tabId: 1, appId: null, driver, files: async () => null, verifiedCommands: true,
+    report: async () => {},
+    notify: (u) => {
+      if (u.status === "waiting" && u.question?.kind === "question") {
+        questions.push(u.question.text);
+        if (questions.length === 1) queueMicrotask(() => agent.reply("90000"));
+        else if (questions.length === 2) queueMicrotask(() => agent.skip());
+      }
+      if (u.status === "ready") agent.stop();
+    },
+    step: async (req) => {
+      seen.push({ screenshot: req.observation.screenshot, results: req.results, user_reply: req.user_reply, skip_question: req.skip_question, ask_deferred: req.ask_deferred });
+      if (seen.length === 1) {
+        return { guarded_commands: true, session_id: "s", status: "ask_user", want_screenshot: true, actions: [], question: { kind: "question", ref: "0.1", text: "Salary?" } };
+      }
+      if (seen.length === 2) {
+        return {
+          guarded_commands: true, session_id: "s", status: "ask_user", want_screenshot: true,
+          actions: [{ type: "type", ref: "0.1", text: "90000", command_id: "c1", observation_id: req.observation.observation_id }],
+          question: { kind: "question", ref: "0.2", text: "Notice?" },
+        };
+      }
+      return { guarded_commands: true, session_id: "s", status: "ready_for_review", actions: [] };
+    },
+  });
+  await agent.run();
+  assert.equal(seen[0].screenshot, undefined, "turn 0 should not capture a screenshot");
+  assert.equal(seen[1].screenshot, undefined, "reply to ask_user should not capture a screenshot");
+  assert.equal(seen[1].user_reply, "90000");
+  assert.equal(seen[2].screenshot, undefined, "skip to ask_user should not capture a screenshot");
+  assert.equal(seen[2].skip_question, true);
+  assert.equal(seen[2].results.length, 1, "action result from combined write + ask_user must be preserved");
+  assert.equal(seen[2].results[0].ok, true);
+  assert.deepEqual(questions, ["Salary?", "Notice?"]);
+  // Turn 0 settle (400) + post-write verify settle (100); no idle settles on reply or skip.
+  assert.deepEqual(settleArgs, [400, 100]);
+});
+
+test("controller defers ask_user without showing it when an earlier action in the same turn fails", async () => {
+  const driver = new GuardedDriver({
+    top: () => frameObs([
+      { ref: "1", role: "textbox", name: "Salary", value: "", required: true },
+      { ref: "2", role: "textbox", name: "Notice", value: "", required: true },
+    ], { document_id: "doc" }),
+  });
+  driver.pickerOpen = false;
+  driver.committed = "";
+  const seen = [];
+  const questions = [];
+  let agent;
+  agent = new Agent({
+    tabId: 1, appId: null, driver, files: async () => null, verifiedCommands: true,
+    report: async () => {},
+    notify: (u) => {
+      if (u.status === "waiting" && u.question?.kind === "question") questions.push(u.question.text);
+      if (u.status === "ready") agent.stop();
+    },
+    step: async (req) => {
+      seen.push({ ask_deferred: req.ask_deferred, results: req.results, screenshot: req.observation.screenshot });
+      if (seen.length === 1) {
+        return {
+          guarded_commands: true, session_id: "s", status: "ask_user",
+          actions: [{ type: "type", ref: "0.1", text: "90000", command_id: "c1", observation_id: req.observation.observation_id }],
+          question: { kind: "question", ref: "0.2", text: "Notice?" },
+        };
+      }
+      return { guarded_commands: true, session_id: "s", status: "ready_for_review", actions: [] };
+    },
+  });
+  await agent.run();
+  assert.deepEqual(questions, []);
+  assert.equal(seen[1].ask_deferred, true);
+  assert.equal(seen[1].results[0].ok, false);
+  assert.equal(seen[1].screenshot, "SHOT");
 });

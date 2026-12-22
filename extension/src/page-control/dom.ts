@@ -318,7 +318,7 @@
     return Boolean(caption && /\*\s*$/.test(caption.el.textContent ?? ""));
   }
 
-  function isVisible(el, checkLayout) {
+  function isVisible(el, checkLayout?: boolean) {
     for (let n = el; n && n.nodeType === 1; n = n.parentElement ?? n.getRootNode?.().host) {
       if (n.hidden || n.tagName === "JOBHUNT-AUTOFILL-PANEL") return false;
       const style = n.ownerDocument.defaultView?.getComputedStyle(n);
@@ -664,7 +664,20 @@
    * empty and the form treats it as free text. "" for anything else or when nothing is picked.
    */
   function widgetPick(el) {
-    return el.matches?.("input") && el.matches('[role="combobox"]') ? inputDropdownValue(el, { widgetOnly: true }) : "";
+    if (!el.matches?.("input")) return "";
+    if (el.matches('[role="combobox"]')) {
+      const picked = inputDropdownValue(el, { widgetOnly: true });
+      if (picked) return picked;
+    }
+    // Tag pickers can keep the search box empty and expose each saved item as a removable list entry.
+    const entry = el.closest("li");
+    const list = entry?.parentElement;
+    if (!list?.matches("ul, ol") || list.querySelectorAll('input:not([type="hidden"]), textarea, select').length !== 1) return "";
+    return [...list.children].filter((item) => item !== entry && item.matches("li") && isVisible(item))
+      .flatMap((item) => [...item.querySelectorAll('button[aria-label], [role="button"][aria-label]')])
+      .filter((button) => isVisible(button))
+      .map((button) => button.getAttribute("aria-label")?.match(/^remove\s+[^:]+:\s*(.+)$/i)?.[1])
+      .filter(Boolean).join(", ");
   }
 
   /**
@@ -721,10 +734,17 @@
     if (named) return named;
     if (!field.custom) return "";
     if (el.matches(".mat-mdc-select-empty, .mat-select-empty") || el.querySelector(".mat-mdc-select-placeholder, .mat-select-placeholder")) return "";
+    // Radix UI / shadcn Select sets boolean data-placeholder="" while empty; other libraries put the placeholder string there.
+    const dataPlaceholder = el.getAttribute("data-placeholder");
+    if (dataPlaceholder === "") return "";
     const valueText = el.querySelector(".mat-mdc-select-value-text, .mat-select-value-text");
     const shown = cleanLabel(valueText ? visibleText(valueText) : visibleText(el));
     if (!shown) return listboxOrTitleValue(el, field);
-    const same = normalise(shown) === normalise(field.label ?? "");
+    const norm = normalise(shown);
+    if (dataPlaceholder && norm === normalise(cleanLabel(dataPlaceholder))) return "";
+    const label = normalise(field.label ?? "");
+    const stripped = norm.replace(/^(?:please\s+)?(?:enter|select|choose|pick)\s+/, "");
+    const same = Boolean(label) && (norm === label || (stripped !== norm && stripped === label));
     return same || EMPTY_OPTION.test(shown) ? "" : shown;
   }
 
@@ -891,18 +911,31 @@
     if (el.getAttribute("aria-invalid") === "true") return true;
     if (el.matches(".ng-invalid.ng-touched, .is-invalid, .mat-form-field-invalid *")) return true;
     if (field.kind === "text" && el.value && el.validity && !el.validity.valid) return true;
-    return false;
+    return field.kind === "text" && Boolean(el.value && fieldFeedback(el));
+  }
+
+  /** Find inline error feedback associated with one text field, including custom validation. */
+  function fieldFeedback(el) {
+    const explicit = (el.getAttribute("aria-errormessage") ?? "").trim().split(/\s+/)
+      .map((id) => el.ownerDocument.getElementById(id))
+      .find((n) => n && isVisible(n, false) && cleanLabel(n.textContent));
+    if (explicit) return cleanLabel(explicit.textContent);
+    const selector = 'mat-error, [role="alert"], .invalid-feedback, [class*="error" i], [id*="error" i]';
+    const textInputs = 'input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="button"], [type="submit"]), textarea, [contenteditable="true"]';
+    for (let box = el.parentElement, depth = 0; box && depth < 4 && !box.matches("form, body, fieldset"); box = box.parentElement, depth++) {
+      if ([...box.querySelectorAll(textInputs)].some((n) => n !== el && isVisible(n, false))) break;
+      const feedback = [...box.querySelectorAll(selector)].find((n) =>
+        !n.contains(el) && !n.querySelector(textInputs) && isVisible(n, false) && cleanLabel(n.textContent));
+      if (feedback) return cleanLabel(feedback.textContent);
+    }
+    return "";
   }
 
   /** The site's own error text for a field, when it shows one. */
   function invalidReason(field) {
     const el = field.el;
-    const doc = el.ownerDocument;
-    const ids = `${el.getAttribute("aria-errormessage") ?? ""} ${el.getAttribute("aria-describedby") ?? ""}`;
-    const described = cleanLabel(textOfIds(doc, ids.trim()));
-    const box = el.closest("mat-form-field, .form-group, [class*=form-field i], [class*=field i]") ?? el.parentElement?.parentElement;
-    const shown = box?.querySelector('mat-error, [role="alert"], .invalid-feedback, [class*=error i]');
-    const text = described || cleanLabel(shown?.textContent ?? "") || (el.validationMessage ?? "");
+    const described = cleanLabel(textOfIds(el.ownerDocument, el.getAttribute("aria-describedby") ?? ""));
+    const text = fieldFeedback(el) || el.validationMessage || described;
     return text.length > 140 ? `${text.slice(0, 137)}…` : text;
   }
 
@@ -1216,6 +1249,32 @@
     return null;
   }
 
+  const ATTACHED_FILE = /^[^\\/\n]{1,200}\.(?:pdf|docx?|rtf|txt|odt|pages)$/i;
+
+  // Some ATSs keep an empty replacement input after an upload (including after a
+  // reload or an onChange handler that resets input.value = ""). Only use
+  // attachment evidence inside this input's own upload area.
+  function uploadedFileName(input) {
+    if (input.files?.length) return input.files[0].name;
+    const collapse = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+    for (let area = input.parentElement, depth = 0; area && depth < 5; area = area.parentElement, depth++) {
+      if (area.matches("form, body, html") || area.querySelectorAll("input[type=file]").length !== 1 ||
+          area.querySelector("input:not([type=file]):not([type=hidden]), textarea, select")) break;
+      const replacement = [...area.querySelectorAll('button, [role="button"], label, a')]
+        .some((node) => isVisible(node, false) && /^(?:replace\s+file|remove\b|delete\b|clear\b)/i.test(collapse(node.textContent) || collapse(node.getAttribute("aria-label"))));
+      if (!replacement) continue;
+      // A node's own text: the file name can sit beside a child icon or remove button (Zoho Recruit's attachment list).
+      const ownText = (node) => collapse(node.children.length
+        ? [...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent).join(" ")
+        : node.textContent);
+      const names = [...area.querySelectorAll("span, a, p, div")]
+        .filter((node) => isVisible(node, false))
+        .map(ownText).filter((name) => ATTACHED_FILE.test(name));
+      if (new Set(names).size === 1) return names[0];
+    }
+    return "";
+  }
+
   function isEmpty(field) {
     switch (field.kind) {
       case "text":
@@ -1230,7 +1289,7 @@
           ? !field.options.some((o) => o.el.getAttribute(field.pressed ? "aria-pressed" : "aria-checked") === "true")
           : !field.options.some((o) => o.el.checked);
       case "file":
-        return !field.el.files?.length;
+        return !uploadedFileName(field.el);
       case "dropdown":
         // A country selector is answered only by a complete number that agrees with it: the
         // country a widget starts on says nothing about the candidate's number.
@@ -1397,6 +1456,7 @@
     appearedOptions,
     apply,
     textValue,
+    uploadedFileName,
     attachFile,
     findSubmitButton,
     looksSubmitted,

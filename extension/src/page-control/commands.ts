@@ -97,6 +97,8 @@ const groupKind = (e) => (e.role === "radio" || e.role === "checkbox" ? e.role :
  * asks for and the readiness the panel is told about cannot disagree.
  * @param {{ elements: any[] }} observation
  */
+const PLACEHOLDER_VALUE = /^(?:select|choose|pick|please select|--|none selected)[…\s.-]*$/i;
+
 export function scanFields(observation) {
   const all = observation.elements.filter((e) => (FORM_ROLES.has(e.role) || isChoiceOption(e)) && !e.disabled);
   const groups = new Map();
@@ -110,26 +112,33 @@ export function scanFields(observation) {
       return group.some(chosen);
     }
     if (e.role === "switch") return chosen(e);
-    if (isBarePhonePrefix(e)) return false;
-    return String(e.value ?? "").trim() !== "";
+    if (isBarePhonePrefix(e) || e.invalid || e.error) return false;
+    const raw = String(e.value ?? "").trim();
+    if (!raw) return false;
+    if ((e.role === "select" || e.role === "combobox" || e.popup) && PLACEHOLDER_VALUE.test(raw)) return false;
+    return true;
   };
   const seenGroups = new Set();
   const fields = [];
   const missing = [];
   for (const e of all) {
     const kind = groupKind(e);
+    const isAnswered = answered(e);
     if (e.group && kind) {
       const key = `${kind}:${e.group}`;
       if (seenGroups.has(key)) continue;
       seenGroups.add(key);
       const picked = groups.get(key).filter(chosen).map((m) => m.name);
-      fields.push({ ref: e.ref, name: e.group, role: kind === "choice" ? "radio" : e.role, value: picked.join(", "), required: Boolean(e.required) });
+      fields.push({ ref: e.ref, name: e.group, role: kind === "choice" ? "radio" : e.role, value: picked.join(", "), required: Boolean(e.required), answered: isAnswered });
     } else {
       const shown = e.role === "checkbox" || e.role === "switch" ? String(chosen(e)) : String(e.value ?? "").slice(0, 120);
-      fields.push({ ref: e.ref, name: e.name, role: e.role, value: e.input_type === "password" ? "" : shown, required: Boolean(e.required),
+      fields.push({ ref: e.ref, name: e.name, role: e.role, value: e.input_type === "password" ? "" : shown, required: Boolean(e.required), answered: isAnswered,
         ...(e.invalid || e.error ? { error: String(e.error ?? "invalid").slice(0, 120) } : {}) });
     }
-    if (e.required && !answered(e)) missing.push({ ref: e.ref, name: e.group || e.name, role: kind === "choice" ? "radio" : e.role });
+    if ((e.required || e.invalid || e.error) && !isAnswered) {
+      missing.push({ ref: e.ref, name: e.group || e.name, role: kind === "choice" ? "radio" : e.role,
+        ...(e.invalid || e.error ? { invalid: true } : {}) });
+    }
   }
   return { fields, missing };
 }
@@ -140,16 +149,19 @@ const READINESS_NAMES = 30;
  * What the panel needs to judge a finished run, taken from the same merged, frame-aware observation
  * the agent worked from. The panel's own scan reads only the top document, so an application that
  * lives in an iframe (or is split between frames) would otherwise look empty or complete.
- * `framed` counts fields outside the top frame; `missing` lists the required ones still empty.
+ * `framed` counts fields outside the top frame; `missing` lists the required ones still empty;
+ * `hasSubmit` is true when a top-frame final submit control is visible (e.g. a read-only review step).
  * @param {{ elements: any[] }} observation @param {Map<string, any>} refs
  */
 export function readinessOf(observation, refs) {
   const { fields, missing } = scanFields(observation);
   const inFrame = (ref) => refs.get(ref)?.frame?.isTop === false;
+  const hasSubmit = (observation?.elements ?? []).some((e) => e.submit_like && !inFrame(e.ref));
   return {
     total: fields.length,
     framed: fields.filter((f) => inFrame(f.ref)).length,
-    missing: missing.slice(0, READINESS_NAMES).map((m) => ({ name: String(m.name ?? "").slice(0, 80), role: m.role, framed: inFrame(m.ref) })),
+    missing: missing.slice(0, READINESS_NAMES).map((m) => ({ name: String(m.name ?? ""), role: m.role, framed: inFrame(m.ref), ...(m.invalid ? { invalid: true } : {}) })),
+    ...(hasSubmit ? { hasSubmit: true } : {}),
   };
 }
 

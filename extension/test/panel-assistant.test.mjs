@@ -682,7 +682,7 @@ test("the Submit button is enabled only when it would submit, and says why not",
   };
   const ready = await submitButton(panelPage(() => ({}), { form: AUTO_FORM, app: { title: "Engineer", status: "ready_for_review" } }));
   assert.equal(ready.disabled, false);
-  assert.match(ready.title, /countdown/);
+  assert.equal(ready.title, "Clicks the form's Submit button for you.");
 
   const unconfirmed = await submitButton(panelPage(() => ({}), { form: AUTO_FORM, app: { title: "Engineer", status: "submission_unconfirmed" } }));
   assert.equal(unconfirmed.disabled, true);
@@ -691,6 +691,17 @@ test("the Submit button is enabled only when it would submit, and says why not",
   const incomplete = await submitButton(panelPage(() => ({}), { form: AUTO_FORM.replace("Full name", "Favourite colour") }));
   assert.equal(incomplete.disabled, true);
   assert.equal(incomplete.title, "Not ready: 1 required field still needs you.");
+});
+
+test("clicking the panel Submit button submits immediately without a countdown", async () => {
+  const page = panelPage(() => ({}), { form: AUTO_FORM });
+  const submits = watchSubmits(page);
+  page.start();
+  const submit = await until(() => [...(page.shadow()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Submit" && !b.disabled), "Submit");
+  submit.click();
+  await until(() => submits.length === 1, "immediate submit");
+  assert.doesNotMatch(page.shadow()?.textContent ?? "", /Submitting in/);
+  assert.equal(page.sent.filter((m) => m.type === "report" && m.event.event === "submission_attempted").length, 1);
 });
 
 test("Submit sits at the bottom of the panel, disabled until every answer is in", async () => {
@@ -1075,7 +1086,7 @@ test("an optional personal fact gets no Draft button, and a typed draft request 
   page.start();
   await until(() => page.shadow()?.querySelector(".bubble.assistant"), "greeting");
   assert.match(page.shadow().querySelector(".bubble.assistant").textContent, /“Middle Name” is optional: tell me what to put, or leave it blank\./);
-  assert.deepEqual([...page.shadow().querySelectorAll(".quick button")].map((b) => b.textContent), ["Leave it blank"]);
+  assert.deepEqual([...page.shadow().querySelectorAll(".quick-actions button")].map((b) => b.textContent), ["Leave blank"]);
 
   const input = page.shadow().querySelector(".composer-input");
   input.value = "Draft it for me";
@@ -1351,6 +1362,23 @@ test('a receipt in a plain paragraph confirms the attempt, like any site that sk
   page.win.close();
 });
 
+test('a "job application was received" receipt or standalone "Application Submitted!" heading confirms the attempt', async () => {
+  for (const html of [
+    '<p>Your job application was received and is being processed.</p>',
+    '<h1>Application Submitted!</h1>',
+  ]) {
+    const page = panelPage(() => ({}), { form: '<label for="name">Full name</label><input id="name" required><button type="button">Submit</button>' });
+    page.start();
+    await until(() => page.sent.find((m) => m.event?.event === 'filled'), 'fill');
+    page.win.document.querySelector('button').click();
+    await until(() => page.sent.find((m) => m.event?.event === 'submission_attempted'), 'attempt');
+    page.win.document.body.innerHTML = html;
+    await until(() => page.sent.find((m) => m.event?.event === 'submitted'), `confirmation for ${html}`);
+    assert.equal(page.sent.filter((m) => m.event?.event === 'submitted').length, 1);
+    page.win.close();
+  }
+});
+
 test('moving to the site\'s own thank-you page confirms the attempt; a job path that merely contains the word does not', async () => {
   const page = panelPage(() => ({}), { form: '<label for="name">Full name</label><input id="name" required><button type="button">Submit</button>' });
   page.start();
@@ -1520,11 +1548,11 @@ test("controller: the agent's own Draft it for me button goes to the agent, and 
   page.start();
   await until(() => page.sent.filter((m) => m.type === "agentStart"), "native controller start");
   page.message({ type: "agentUpdate", status: "waiting", guarded_commands: true, agent_engine: "ai_led", appId: 5, log: [], question: { kind: "question", text: asked, ref: "goal", actions: ["draft"] } });
-  const quick = () => [...page.shadow().querySelectorAll(".quick button")];
-  await until(() => quick().filter((b) => b.textContent === "Draft it for me"), "the draft button the agent chose");
-  assert.deepEqual(quick().map((b) => b.textContent), ["Draft it for me"]);
-  quick().find((b) => b.textContent === "Draft it for me").click();
-  await until(() => page.sent.filter((m) => m.type === "agentControl" && m.action === "reply" && m.text === "Draft it for me"), "the request goes to the agent");
+  const actions = () => [...page.shadow().querySelectorAll(".quick-actions button")];
+  await until(() => actions().filter((b) => b.textContent === "Draft answer"), "the draft button the agent chose");
+  assert.deepEqual(actions().map((b) => b.textContent), ["Draft answer", "Fill on page"]);
+  actions().find((b) => b.textContent === "Draft answer").click();
+  await until(() => page.sent.filter((m) => m.type === "agentControl" && m.action === "reply" && m.text === "Draft answer"), "the request goes to the agent");
   assert.ok(!/Here's a draft|I'll write it/.test(page.shadow().textContent));
   page.win.close();
 });
@@ -1546,7 +1574,7 @@ test("controller: the agent's fill summary and next question are separate messag
   const questionCard = page.shadow().querySelector(".question");
   assert.ok(summaryBubble && !summaryBubble.textContent.includes(question));
   assert.ok(questionCard.textContent.includes(question) && !questionCard.textContent.includes(summary));
-  assert.deepEqual([...page.shadow().querySelectorAll(".quick button")].map((b) => b.textContent), ["Leave it blank"]);
+  assert.deepEqual([...page.shadow().querySelectorAll(".quick-actions button")].map((b) => b.textContent), ["Leave blank"]);
   page.win.close();
 });
 
@@ -1588,7 +1616,7 @@ test("controller: an incomplete AI-led handoff lists missing fields without re-a
   page.start();
   await until(() => page.sent.some((m) => m.type === "agentStart"), "agent start");
   page.message({ type: "agentUpdate", status: "waiting", agent_engine: "ai_led", appId: 5, log: [], question: { kind: "question", text: "What is your current company?", actions: ["on_page"] } });
-  const chip = await until(() => [...page.shadow().querySelectorAll(".quick button")].find((b) => b.textContent === "I'll fill it on the page"), "on_page chip");
+  const chip = await until(() => [...page.shadow().querySelectorAll(".quick-actions button")].find((b) => b.textContent === "Fill on page"), "on_page chip");
   chip.click();
   await until(() => page.sent.some((m) => m.type === "agentControl" && m.action === "skip"), "skip sent");
   const closing = "Please complete the company and position fields, then review and submit the application.";
@@ -1613,7 +1641,7 @@ test("rules_led ready does not re-ask fields the user deferred with I'll fill it
   page.start();
   await until(() => page.sent.some((m) => m.type === "agentStart"), "agent start");
   page.message({ type: "agentUpdate", status: "waiting", agent_engine: "rules_led", appId: 5, log: [], question: { kind: "question", text: "What is your current company?" } });
-  const chip = await until(() => [...page.shadow().querySelectorAll(".quick button")].find((b) => b.textContent === "I'll fill it on the page"), "on_page chip");
+  const chip = await until(() => [...page.shadow().querySelectorAll(".quick-actions button")].find((b) => b.textContent === "Fill on page"), "on_page chip");
   chip.click();
   await until(() => page.sent.some((m) => m.type === "agentControl" && m.action === "skip"), "skip sent");
   page.message({ type: "agentUpdate", status: "ready", agent_engine: "rules_led", appId: 5, message: "Review the form and finish any remaining fields.", log: [] });
@@ -1686,6 +1714,24 @@ test("a finished run whose form is inside a frame is not auto-submitted and name
   page.win.close();
 });
 
+test("a finished run on a read-only review step with a Submit button is not blocked as 'no form fields'", async () => {
+  const page = panelPage(() => ({}), { form: STEP_FORM });
+  try {
+    page.start();
+    await until(() => page.sent.find((m) => m.type === "agentStart"), "agent handoff");
+    page.win.document.querySelector("form").innerHTML = '<div role="dialog" aria-modal="true"><p>Review your application</p><button type="button">Submit application</button></div>';
+    page.message({ type: "agentUpdate", status: "ready", appId: 5, autoSubmit: false, captchaPending: false,
+      message: "Please review your application and submit it when ready.",
+      readiness: { total: 0, framed: 0, missing: [], hasSubmit: true } });
+    await until(() => /Please review your application/.test(page.shadow()?.textContent ?? ""), "ready message");
+    const text = page.shadow().textContent;
+    assert.doesNotMatch(text, /No form fields found/);
+    const submitBtn = [...page.shadow().querySelectorAll("button")].find((b) => b.textContent.trim() === "Submit");
+    assert.ok(submitBtn, "Submit button rendered");
+    assert.equal(submitBtn.disabled, false, "Submit button enabled on read-only review step");
+  } finally { page.win.close(); }
+});
+
 test("a filled application with pending CAPTCHA stays for final user verification", async () => {
   const page = panelPage(() => ({}), { form: STEP_FORM });
   page.start();
@@ -1750,6 +1796,29 @@ for (const confirmed of [true, false]) {
     page.win.close();
   });
 }
+
+test("AI submit check re-runs after a later DOM update when the initial check was skipped", async () => {
+  const receipt = "Thank you — our talent team will review your details shortly.";
+  const page = panelPage(() => ({}), { form: '<label>Full name<input required></label><button type="button">Submit</button>' });
+  const realTimeout = page.win.setTimeout.bind(page.win);
+  page.win.setTimeout = (fn, ms, ...args) => realTimeout(fn, ms === 6000 ? 20 : ms, ...args);
+  let calls = 0;
+  page.handlers.submitCheck = (msg) => {
+    calls += 1;
+    if (!msg.afterText.includes("talent team")) return null;
+    return { confirmed: true, verdict: "submitted", evidence: receipt };
+  };
+  page.start();
+  await until(() => page.sent.find((m) => m.event?.event === "filled"), "fill");
+  page.win.document.querySelector("button").click();
+  await until(() => page.sent.find((m) => m.event?.event === "submission_attempted"), "attempt");
+  await until(() => calls === 1, "initial skipped check");
+  assert.equal(page.sent.some((m) => m.event?.event === "submitted"), false);
+  page.win.document.body.insertAdjacentHTML("beforeend", `<p>${receipt}</p>`);
+  await until(() => page.sent.find((m) => m.event?.event === "submitted"), "confirmed after delayed receipt");
+  assert.equal(calls, 2);
+  page.win.close();
+});
 
 
 test("an unavailable agent leaves the form untouched instead of running rules", async () => {
@@ -2021,7 +2090,7 @@ test("the Apply button shows on forms instead of the sidebar: hidden when autoSh
   assert.equal(off.shadow(), undefined);
   off.win.close();
 
-  // Enabled: the Apply button on the right edge, not the sidebar; it opens the sidebar.
+  // Enabled: the Apply button on the right edge, not the sidebar; clicking it starts filling directly.
   const on = panelPage(() => null, {
     form: appForm,
     hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
@@ -2030,15 +2099,14 @@ test("the Apply button shows on forms instead of the sidebar: hidden when autoSh
   assert.equal(apply.textContent, "Apply");
   assert.equal(on.shadow().querySelector(".p"), null, "the sidebar doesn't open by itself");
   assert.equal(on.win.document.documentElement.style.getPropertyValue("margin-right"), "", "the button doesn't push the page");
-  apply.click();
-  await until(() => on.shadow()?.querySelector(".p.side"), "sidebar from the Apply button");
+  // Opening the sidebar via the toolbar icon, then closing it returns to the Apply button.
+  on.message({ type: "toggleSidebar" });
+  await until(() => on.shadow()?.querySelector(".p.side"), "sidebar from the toolbar icon");
   assert.equal(on.shadow().querySelector(".launcher"), null);
   on.shadow().querySelector('[aria-label="Close"]').click();
   await until(() => on.shadow()?.querySelector(".launcher-go"), "back to the Apply button");
+  // Clicking the Apply button starts filling directly without opening the prefill screen first.
   on.shadow().querySelector(".launcher-go").click();
-  const goBtn = await until(() => on.shadow()?.querySelector(".act-go"), "fill button");
-  assert.equal(goBtn.textContent, "Fill this form");
-  goBtn.click();
   await until(() => on.sent.some((m) => m.type === "start" && m.allowUntracked === true), "start message");
   assert.equal(on.win.document.querySelector("jobhunt-autofill-panel"), null);
   on.win.close();
@@ -2079,6 +2147,7 @@ test("the Apply button shows the match score and is dragged up and down the edge
   assert.ok(Number.isFinite(page.saved.edgePos?.top));
   go.click(); // the click that ends a drag
   assert.equal(page.shadow().querySelector(".p"), null, "a drag doesn't open the sidebar");
+  assert.equal(page.sent.some((m) => m.type === "start"), false, "a drag doesn't start filling");
   assert.ok(box);
   page.win.close();
 });
@@ -2147,7 +2216,59 @@ test("floating launcher counts the right boxes: forms without <form>, form= link
   assert.deepEqual(asked.page.fields.map((f) => f.label), ["First name", "Last name", "Email", "Message"]);
   assert.equal(JSON.stringify(asked).includes("Ada"), false, "never a typed value");
   await until(() => !contact.shadow()?.querySelector(".launcher-go"), "button hidden after the AI check");
+  // An Apply modal opened on the same URL with a real application form still shows the button.
+  const modal = contact.win.document.createElement("div");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.innerHTML = `<form><label for="cv">Resume / CV</label><input id="cv" type="file"><label for="fn">Full name</label><input id="fn"><button type="submit">Apply now</button></form>`;
+  contact.win.document.body.append(modal);
+  contact.win.document.body.click(); // wakes click-triggered detection, as clicking an Apply button does
+  await until(() => contact.shadow()?.querySelector(".launcher-go"), "button shown for Apply modal on same URL");
   contact.win.close();
+});
+
+test("floating launcher ignores a password input on an aria-hidden background screen", async () => {
+  const page = panelPage(() => null, {
+    url: "https://acme.example/careers/apply",
+    hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
+    form: `
+      <div aria-hidden="true"><label for="pw">Password</label><input id="pw" type="password"></div>
+      <form>
+        <label for="cv">Resume / CV</label><input id="cv" type="file">
+        <label for="fn">Full name</label><input id="fn">
+        <button type="submit">Apply</button>
+      </form>`,
+  });
+  await until(() => page.shadow()?.querySelector(".launcher-go"), "hidden login screen does not block the Apply button");
+  page.win.close();
+});
+
+test("floating launcher ignores boxes on screens the app keeps loaded but hidden", async () => {
+  // A seller dashboard keeps the Brand kit screen it left loaded, under aria-hidden="true".
+  // Its LinkedIn and Instagram boxes must not make the Services list look like a job form.
+  const page = panelPage(() => null, {
+    url: "https://shop.example/seller/services",
+    hello: () => ({ mode: "idle", allowAutoDetect: true, autoShowLauncher: true }),
+    form: `
+      <div id="brand" aria-hidden="true">
+        <label for="t">Tagline</label><input id="t">
+        <label for="i">Instagram</label><input id="i">
+        <label for="li">LinkedIn</label><input id="li">
+      </div>
+      <div id="services">
+        <input placeholder="Search name or category">
+        <label><input type="checkbox" checked> Show Deep Home Cleaning to customers</label>
+        <label><input type="checkbox"> Show Corporate Lunch Catering to customers</label>
+      </div>`,
+  });
+  await tick(1500);
+  assert.equal(page.shadow()?.querySelector(".launcher-go") ?? null, null, "no Apply button for a hidden screen's boxes");
+  assert.equal(page.sent.some((m) => m.type === "formCheck"), false, "no AI check either");
+  // The same boxes count once their screen is the one showing.
+  page.win.document.getElementById("brand").removeAttribute("aria-hidden");
+  page.win.document.body.append(page.win.document.createElement("span")); // wakes the page watcher
+  await until(() => page.shadow()?.querySelector(".launcher-go"), "Apply button once the screen shows");
+  page.win.close();
 });
 
 test("floating launcher shows on a detected application form without fetching profile or filling fields", async () => {
@@ -2194,7 +2315,8 @@ test("floating launcher shows for a resume upload alone, and its menu hides it o
     </form>`;
 
   const site = panelPage(() => null, { url: "https://www.acme.example/careers/1/apply", hello, form: resumeStep });
-  (await until(() => site.shadow()?.querySelector(".launcher-go"), "Apply button for a resume step")).click();
+  await until(() => site.shadow()?.querySelector(".launcher-go"), "Apply button for a resume step");
+  site.message({ type: "toggleSidebar" });
   (await until(() => site.shadow()?.querySelector('[data-tab="settings"]'), "sidebar")).click();
   const hideSite = await until(() => site.shadow()?.querySelector(".hide-site"), "settings");
   assert.match(hideSite.textContent, /Never show on acme\.example/);
@@ -2209,7 +2331,8 @@ test("floating launcher shows for a resume upload alone, and its menu hides it o
   site.win.close();
 
   const off = panelPage(() => null, { url: "https://acme.example/careers/1/apply", hello, form: resumeStep });
-  (await until(() => off.shadow()?.querySelector(".launcher-go"), "Apply button")).click();
+  await until(() => off.shadow()?.querySelector(".launcher-go"), "Apply button");
+  off.message({ type: "toggleSidebar" });
   (await until(() => off.shadow()?.querySelector('[data-tab="settings"]'), "sidebar")).click();
   const sw = await until(() => off.shadow()?.querySelector('[data-pref="autoShowLauncher"]'), "settings");
   sw.checked = false;
@@ -2562,5 +2685,37 @@ test("the Apply button comes back when the site replaces its whole <html> (React
   doc.replaceChild(fresh, doc.documentElement);
   assert.equal(doc.querySelector("jobhunt-autofill-panel"), null, "the site dropped the host");
   await until(() => doc.querySelector("jobhunt-autofill-panel") && page.shadow()?.querySelector(".launcher-go"), "launcher re-attached");
+  page.win.close();
+});
+
+test("account setup notices hide Fill this form and run options until ready", async () => {
+  const form = `<form><label for="n">Full name</label><input id="n"><label for="e">Email</label><input id="e" type="email">
+    <label for="r">Resume</label><input id="r" type="file"><button type="submit">Submit application</button></form>`;
+  const page = panelPage(() => null, { url: "https://acme.example/careers/1/apply", form });
+  page.handlers.panelStatus = () => ({ configured: false, connected: false });
+  page.message({ type: "toggleSidebar" });
+  await until(() => /Connect to your ApplyShortly account/.test(page.shadow()?.textContent ?? ""), "connect notice");
+  assert.equal([...page.shadow().querySelectorAll("button")].some((b) => b.textContent === "Set up now"), true);
+  assert.equal(page.shadow().querySelector(".act-go"), null, "hides Fill this form when not configured");
+  assert.equal(page.shadow().querySelector(".opts"), null, "hides run options when not configured");
+
+  page.handlers.panelStatus = () => ({ configured: true, connected: true, dataNotice: false, hasProfile: true });
+  page.message({ type: "toggleSidebar" }); // close
+  page.message({ type: "toggleSidebar" }); // reopen to refresh panelStatus
+  await until(() => /Agree to how ApplyShortly uses page data/.test(page.shadow()?.textContent ?? ""), "data notice");
+  assert.equal(page.shadow().querySelector(".act-go"), null, "hides Fill this form before data notice");
+  assert.equal(page.shadow().querySelector(".opts"), null, "hides run options before data notice");
+
+  page.handlers.panelStatus = () => ({ configured: true, connected: true, dataNotice: true, hasProfile: false });
+  page.message({ type: "toggleSidebar" });
+  page.message({ type: "toggleSidebar" });
+  await until(() => /Set up your profile first/.test(page.shadow()?.textContent ?? ""), "profile notice");
+  assert.equal(page.shadow().querySelector(".act-go"), null, "hides Fill this form without profile");
+
+  page.handlers.panelStatus = () => ({ configured: true, connected: true, dataNotice: true, hasProfile: true });
+  page.message({ type: "toggleSidebar" });
+  page.message({ type: "toggleSidebar" });
+  await until(() => page.shadow()?.querySelector(".act-go"), "Fill this form shown once ready");
+  assert.ok(page.shadow().querySelector(".opts"), "run options shown once ready");
   page.win.close();
 });

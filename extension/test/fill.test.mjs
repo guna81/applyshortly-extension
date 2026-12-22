@@ -1077,3 +1077,70 @@ test("Material UI inputs with empty <label>, sibling <p> caption, and generic 'E
     { label: "Portfolio URL", required: false },
   ]);
 });
+
+test("isEmpty detects an uploaded file chip when the site clears input.files after selection", () => {
+  const { doc, F } = page(`<form>
+    <div class="field">
+      <label for="resume">Candidate Resume *</label>
+      <div class="chip">
+        <span>Ada_Resume.pdf</span>
+        <span>59.0 KB</span>
+        <button type="button" aria-label="Remove file"> <svg></svg> </button>
+      </div>
+      <input id="resume" type="file" style="display:none">
+    </div>
+    <div class="field">
+      <label for="cover">Cover Letter *</label>
+      <div role="button">Drop your file here</div>
+      <input id="cover" type="file" style="display:none">
+    </div>
+  </form>`);
+  const fields = F.collectFields(doc, { checkLayout: false });
+  const resume = fields.find((f) => f.label === "Candidate Resume");
+  const cover = fields.find((f) => f.label === "Cover Letter");
+  assert.equal(F.uploadedFileName(resume.el), "Ada_Resume.pdf");
+  assert.equal(F.isEmpty(resume), false);
+  assert.equal(F.isEmpty(cover), true);
+});
+
+test("dropdownValue treats data-placeholder and Enter <label> prompts as empty without dropping real values", () => {
+  const { doc, F } = page(`<form>
+    <div>
+      <label for="src">Where did you find this job post? *</label>
+      <button id="src" type="button" role="combobox" data-placeholder="">
+        <span>Enter Where did you find this job post?</span>
+      </button>
+    </div>
+    <div>
+      <label for="exp">Notice period *</label>
+      <button id="exp" type="button" role="combobox">
+        <span>Enter Notice period</span>
+      </button>
+    </div>
+    <div>
+      <label for="static">Department</label>
+      <button id="static" type="button" role="combobox" data-placeholder="Choose one">Choose one</button>
+    </div>
+    <div>
+      <label for="real">Governing body</label>
+      <button id="real" type="button" role="combobox">Select Committee</button>
+    </div>
+  </form>`);
+  const fields = F.collectFields(doc, { checkLayout: false });
+  const byLabel = (s) => fields.find((f) => f.label.includes(s));
+  const src = byLabel("Where did you find");
+  assert.equal(F.dropdownValue(src), "");
+  assert.equal(F.isEmpty(src), true);
+  // Once selected, Radix removes data-placeholder.
+  src.el.removeAttribute("data-placeholder");
+  src.el.querySelector("span").textContent = "LinkedIn";
+  assert.equal(F.dropdownValue(src), "LinkedIn");
+  assert.equal(F.isEmpty(src), false);
+
+  assert.equal(F.isEmpty(byLabel("Notice period")), true);
+  const stat = byLabel("Department");
+  assert.equal(F.isEmpty(stat), true);
+  stat.el.textContent = "Engineering";
+  assert.equal(F.dropdownValue(stat), "Engineering");
+  assert.equal(F.dropdownValue(byLabel("Governing body")), "Select Committee");
+});

@@ -290,18 +290,24 @@ test("click_at becomes a click on the one control under the point", async () => 
   assert.deepEqual([plan.actions[0].type, plan.actions[0].ref], ["click", "e1"]);
 });
 
-test("older snapshots shrink to a stub while the latest snapshot carries current delta metadata", async () => {
-  const { request, seen } = scripted({ tool_calls: [call("scroll", { direction: "down" })] }, { tool_calls: [call("scroll", { direction: "down" })] }, { tool_calls: [call("done", { summary: "x" })] });
+test("older snapshots stay immutable for prefix caching until compaction, then shrink to a stub", async () => {
+  const replies = [...Array.from({ length: 10 }, () => ({ tool_calls: [call("scroll", { direction: "down" })] })), { tool_calls: [call("done", { summary: "x" })] }];
+  const { request, seen } = scripted(...replies);
   const step = make(request);
   const obs = (id) => observation([el("e1", "textbox", "Name", { value: "A" })], { observation_id: id, text: "A very long page text ".repeat(50) });
   let plan = await step(body(obs("o1")));
+  const firstUserText = seen[0].messages[1].content;
   plan = await step(body(obs("o2"), { results: [{ index: 0, ok: true, command_id: plan.actions[0].command_id }] }));
   await step(body(obs("o3"), { results: [{ index: 0, ok: true, command_id: plan.actions[0].command_id }] }));
-  const history = seen[2].look.history;
-  const users = history.filter((m) => m.role === "user");
-  assert.equal(users.length, 2);
-  for (const message of users) assert.ok(message.text.length < 200, `older snapshot not shrunk: ${message.text.length}`);
+  // Within the cache window, turn 1's user message stays byte-identical for prefix caching.
+  assert.equal(seen[1].look.history[0].text, firstUserText);
+  assert.equal(seen[2].look.history[0].text, firstUserText);
   assert.match(seen[2].messages[1].content, /Page text unchanged; get_page_text retrieves it/, "the current snapshot explains the omitted text");
+  // Once history exceeds MAX_HISTORY, older snapshots shrink to stubs.
+  for (let i = 4; i <= 10; i++) plan = await step(body(obs(`o${i}`), { results: [{ index: 0, ok: true, command_id: plan.actions[0].command_id }] }));
+  const users = seen.at(-1).look.history.filter((m) => m.role === "user");
+  assert.ok(users.length >= 2);
+  assert.ok(users[0].text.length < 200, `older snapshot not shrunk after compaction: ${users[0].text.length}`);
 });
 
 test("past 16 messages the oldest pair is dropped and the new first message loses its orphan results", async () => {
@@ -479,15 +485,23 @@ test("every model call adds its input to the application's token count, history 
   assert.ok(saved.at(-1).tokens > 100, "the system message and snapshot are counted");
 });
 
-test("an old tool result is shortened in the history, its call id kept, so the input does not grow with every page read", async () => {
-  const big = "x".repeat(20000);
-  const { request, seen } = scripted({ tool_calls: [call("get_page_text")] }, { tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] }, { tool_calls: [call("done", { summary: "all set" })] });
+test("an old tool result is shortened in the history when history crosses the compaction budget", async () => {
+  const big = "x".repeat(28000);
+  const { request, seen } = scripted(
+    { tool_calls: [call("get_page_text")] },
+    { tool_calls: [call("get_page_text")] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] },
+    { tool_calls: [call("get_page_text")] },
+    { tool_calls: [call("get_page_text")] },
+    { tool_calls: [call("done", { summary: "all set" })] },
+  );
   const step = make(request, { readPage: async () => big });
-  const obs = observation([el("e1", "textbox", "First name")]);
-  const first = await step(body(obs));
-  await step(body(observation([el("e1", "textbox", "First name", { value: "Asha" })], { observation_id: "obs-2" }), { results: [{ index: 0, ok: true, command_id: first.actions?.[0]?.command_id, result: { verified: true, value_after: "Asha" } }] }));
+  const obs1 = observation([el("e1", "textbox", "First name")], { text: big });
+  const first = await step(body(obs1));
+  const obs2 = observation([el("e1", "textbox", "First name", { value: "Asha" })], { observation_id: "obs-2", url: "https://example.test/apply/2", text: "y".repeat(28000) });
+  await step(body(obs2, { results: [{ index: 0, ok: true, command_id: first.actions?.[0]?.command_id, result: { verified: true, value_after: "Asha" } }] }));
   const sizes = seen.at(-1).look.history.flatMap((m) => (m.results ?? []).map((r) => r.content.length));
-  assert.ok(sizes.every((n) => n < 1700), `older results are short, got ${sizes}`);
+  assert.ok(sizes.length > 0 && sizes.every((n) => n < 1700), `older results are short, got ${sizes}`);
 });
 
 test("page messages that follow each other without a model answer in between do not stack whole snapshots", async () => {
@@ -869,6 +883,31 @@ test("after a select that matched no suggestion leaves its search text, picking 
   assert.equal(second.actions[0].text, "Austin, TX, USA");
 });
 
+test("after one skip, done refused for a second unasked field says to ask for it with ask_user, not in text", async () => {
+  // An in-app batch skips two required questions; the agent only hears about the one it asked. The other is
+  // delivered when it asks, so the refusal has to send it to ask_user: a text-only reply pauses the run.
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "Do you consent to AI evaluation?", ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please answer both questions on the page.", declined: ["e1", "e2"] })] },
+    { tool_calls: [call("ask_user", { question: "Do you require sponsorship?", ref: "e2" })] },
+    { tool_calls: [call("done", { summary: "Please answer both questions on the page." })] },
+  );
+  const step = make(request);
+  const obs = observation([el("e1", "textbox", "AI consent"), el("e2", "textbox", "Sponsorship")]);
+  await step(body(obs));
+  const second = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { skip_question: true }));
+  const refusal = seen[2].look.results.at(-1).content;
+  assert.match(refusal, /Required fields are still unanswered.*Sponsorship/);
+  assert.doesNotMatch(refusal, /AI consent/, "the skipped field is settled");
+  assert.match(refusal, /not been asked about.*Sponsorship.*call ask_user now/s);
+  assert.match(refusal, /text-only reply pauses the run/);
+  assert.equal(second.status, "ask_user");
+  assert.equal(second.question.ref, "e2");
+  const last = await step(body(observation(obs.elements, { observation_id: "obs-3" }), { skip_question: true }));
+  assert.equal(last.status, "ready_for_review");
+  assert.deepEqual(last.unresolved.map((u) => u.label), ["AI consent", "Sponsorship"]);
+});
+
 test("done cannot leave a required field the user was never asked about", async () => {
   const { request, seen } = scripted(
     { tool_calls: [call("done", { summary: "Please answer it on the page.", declined: ["e1"] })] },
@@ -892,6 +931,178 @@ test("a declined required field still counts as asked when the page renumbered i
   assert.deepEqual(plan.unresolved.filter((f) => f.required), [{ label: "Current employer", required: true }]);
 });
 
+test("the user can be asked again when the page rejects the answer they gave, and the field can be handed over", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "What mobile number should I use?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "12345" })] },
+    { tool_calls: [call("ask_user", { question: "The page rejected 12345. What other number can I use?", ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please correct Mobile on the page." })] },
+    { tool_calls: [call("done", { summary: "Please correct Mobile on the page.", declined: ["e1"] })] },
+  );
+  const step = make(request);
+  await step(body(observation([el("e1", "textbox", "Mobile")])));
+  const write = await step(body(observation([el("e1", "textbox", "Mobile")], { observation_id: "obs-2" }), { user_reply: "12345" }));
+  assert.equal(write.status, "continue");
+  const rejected = (id) => observation([el("e1", "textbox", "Mobile", { value: "12345", invalid: true, error: "Please enter a valid Mobile." })], { observation_id: id });
+  const again = await step(body(rejected("obs-3")));
+  assert.equal(again.status, "ask_user");
+  assert.match(again.question.text, /other number/);
+  const plan = await step(body(rejected("obs-4"), { user_reply: "That is my only number." }));
+  assert.equal(plan.status, "ready_for_review");
+  assert.match(seen.at(-1).look.results[0].content, /page still rejects the user's answer.*declined/);
+  assert.deepEqual(plan.unresolved.filter((f) => f.required).map((f) => f.label), ["Mobile"]);
+});
+
+test("a replacement for a rejected value is asked for once: if that is rejected too, the field goes to the user", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "The page rejected your saved number. What number should I use?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "12345" })] },
+    { tool_calls: [call("ask_user", { question: "Still rejected. Any other number?", ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please correct Mobile on the page.", declined: ["e1"] })] },
+  );
+  const step = make(request);
+  const rejected = (id, value) => observation([el("e1", "textbox", "Mobile", { value, invalid: true, error: "Please enter a valid Mobile." })], { observation_id: id });
+  await step(body(rejected("obs-1", "555")));
+  await step(body(rejected("obs-2", "555"), { user_reply: "12345" }));
+  const plan = await step(body(rejected("obs-3", "12345")));
+  assert.match(seen.at(-1).look.results[0].content, /rejects the replacement the user gave.*declined/);
+  assert.equal(plan.status, "ready_for_review");
+  assert.deepEqual(plan.unresolved.filter((f) => f.required).map((f) => f.label), ["Mobile"]);
+});
+
+test("a required field the user left blank on the page can be asked about, and their answer typed", async () => {
+  const { request } = scripted(
+    { tool_calls: [call("ask_user", { question: "Which skills should I add?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "Python" })] },
+  );
+  const step = make(request);
+  const blank = (id) => observation([el("e1", "textbox", "Skill Set", { user_edited: true })], { observation_id: id });
+  assert.equal((await step(body(blank("obs-1")))).status, "ask_user");
+  const plan = await step(body(blank("obs-2"), { user_reply: "Python" }));
+  assert.equal(plan.status, "continue");
+  assert.equal(plan.actions[0].text, "Python");
+});
+
+test("an answer the page does not take leaves the field blank: the agent may ask once for another, then the field is the user's", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "What is your earliest start date?", ref: "e1" })] },
+    { tool_calls: [call("ask_user", { question: "Which calendar date?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "30 days" })] },
+    { tool_calls: [call("ask_user", { question: "The field needs a calendar date. Which one?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "in a month" })] },
+    { tool_calls: [call("ask_user", { question: "Any other date?", ref: "e1" })] },
+    { tool_calls: [call("done", { summary: "Please set the start date on the page.", declined: ["e1"] })] },
+  );
+  const step = make(request);
+  const blank = (id) => observation([el("e1", "textbox", "Earliest start date")], { observation_id: id });
+  const failed = (plan) => ({ results: [{ index: 0, ok: false, command_id: plan.actions[0].command_id, detail: "That isn't a valid date.", result: { value_after: "" } }] });
+  await step(body(blank("obs-1")));
+  const first = await step(body(blank("obs-2"), { user_reply: "30 days" }));
+  assert.match(seen[2].look.results[0].content, /already answered this: "30 days".*may ask once/, "the answer is tried on the page before another is asked for");
+  assert.equal(first.actions[0].text, "30 days");
+  const again = await step(body(blank("obs-3"), failed(first)));
+  assert.equal(again.status, "ask_user");
+  assert.match(again.question.text, /calendar date/);
+  const second = await step(body(blank("obs-4"), { user_reply: "in a month" }));
+  assert.equal(second.actions[0].text, "in a month");
+  const plan = await step(body(blank("obs-5"), failed(second)));
+  assert.match(seen.at(-1).look.results[0].content, /rejects the replacement the user gave.*declined/);
+  assert.equal(plan.status, "ready_for_review");
+  assert.deepEqual(plan.unresolved.filter((f) => f.required).map((f) => f.label), ["Earliest start date"]);
+});
+
+test("text the page accepted and later dropped is reported once, with how to add several items", async () => {
+  const wait = { tool_calls: [call("wait", { ms: 0 })] };
+  const { request, seen } = scripted({ tool_calls: [call("type_text", { ref: "e1", text: "Python, Docker" })] }, wait, wait, wait);
+  const step = make(request);
+  const obs = (id, value = "") => observation([el("e1", "textbox", "Skill Set", { value })], { observation_id: id });
+  const latest = () => seen.at(-1).messages.at(-1).content;
+  const first = await step(body(obs("obs-1")));
+  await step(body(obs("obs-2", "Python, Docker"), { results: [{ index: 0, ok: true, command_id: first.actions[0].command_id, result: { verified: true, value_after: "Python, Docker" } }] }));
+  assert.doesNotMatch(latest(), /did not keep the text/);
+  await step(body(obs("obs-3")));
+  assert.match(latest(), /did not keep the text.*Skill Set.*select_option.*one item per call/s);
+  await step(body(obs("obs-4")));
+  assert.doesNotMatch(latest(), /did not keep the text/);
+});
+
+test("a picked option that the page loses is not reported as typed text", async () => {
+  const wait = { tool_calls: [call("wait", { ms: 0 })] };
+  const { request, seen } = scripted({ tool_calls: [call("select_option", { ref: "e1", text: "Austin, Texas" })] }, wait, wait);
+  const step = make(request);
+  const obs = (id, value = "") => observation([el("e1", "combobox", "Your Location", { value, popup: true })], { observation_id: id });
+  const first = await step(body(obs("obs-1")));
+  await step(body(obs("obs-2", "Austin, Texas"), { results: [{ index: 0, ok: true, command_id: first.actions[0].command_id, result: { verified: true, value_after: "Austin, Texas" } }] }));
+  await step(body(obs("obs-3")));
+  const latest = seen.at(-1).messages.at(-1).content;
+  assert.doesNotMatch(latest, /did not keep the text/);
+  assert.match(latest, /Your Location/, "it is open again, so the agent can pick it again");
+});
+
+test("a value the agent already filled and the page lost is put back, not asked for; asked only when it is lost again", async () => {
+  const pick = { tool_calls: [call("select_option", { ref: "e1", text: "Austin, Texas" })] };
+  const ask = (question) => ({ tool_calls: [call("ask_user", { question, ref: "e1" })] });
+  const { request, seen } = scripted(pick, { tool_calls: [call("done", { summary: "ready" })] }, ask("What should I select for Your Location?"), pick, ask("Your Location was lost again. Which one?"));
+  const step = make(request);
+  // Reopened: a new document at the same address, so the earlier pick is gone.
+  const obs = (id, doc) => observation([el("e1", "combobox", "Your Location", { popup: true })], { observation_id: id, document_id: doc });
+  const kept = (id, doc) => observation([el("e1", "combobox", "Your Location", { popup: true, value: "Austin, Texas" })], { observation_id: id, document_id: doc });
+  const ok = (plan) => ({ results: [{ index: 0, ok: true, command_id: plan.actions[0].command_id, result: { verified: true, value_after: "Austin, Texas" } }] });
+  const first = await step(body(obs("obs-1", "d1")));
+  await step(body(kept("obs-2", "d1"), ok(first))); // done is accepted here: the form shows the pick
+  const again = await step(body(obs("obs-3", "d2")));
+  assert.match(seen.at(-1).look.results[0].content, /You filled this earlier with "Austin, Texas".*Fill it again/);
+  assert.equal(again.actions[0].text, "Austin, Texas");
+  const plan = await step(body(obs("obs-4", "d3"), ok(again)));
+  assert.equal(plan.status, "ask_user", "lost a second time: now the person is asked");
+});
+
+test("done names the value of a field that was filled earlier and is blank again", async () => {
+  const pick = { tool_calls: [call("select_option", { ref: "e1", text: "Austin, Texas" })] };
+  const { request, seen } = scripted(pick, { tool_calls: [call("done", { summary: "ready" })] }, pick);
+  const step = make(request);
+  const obs = (id, doc) => observation([el("e1", "combobox", "Your Location", { popup: true })], { observation_id: id, document_id: doc });
+  const first = await step(body(obs("obs-1", "d1")));
+  await step(body(obs("obs-2", "d2"), { results: [{ index: 0, ok: true, command_id: first.actions[0].command_id, result: { verified: true, value_after: "Austin, Texas" } }] }));
+  assert.match(seen.at(-1).look.results[0].content, /filled earlier.*Your Location.*Austin, Texas.*Fill them again/s);
+});
+
+test("text lost because the page was loaded again is not reported as a box that keeps only picks", async () => {
+  const wait = { tool_calls: [call("wait", { ms: 0 })] };
+  const { request, seen } = scripted({ tool_calls: [call("type_text", { ref: "e1", text: "Asha" })] }, wait, wait);
+  const step = make(request);
+  const obs = (id, doc, value = "") => observation([el("e1", "textbox", "First name", { value })], { observation_id: id, document_id: doc });
+  const first = await step(body(obs("obs-1", "d1")));
+  await step(body(obs("obs-2", "d1", "Asha"), { results: [{ index: 0, ok: true, command_id: first.actions[0].command_id, result: { verified: true, value_after: "Asha" } }] }));
+  await step(body(obs("obs-3", "d2")));
+  assert.doesNotMatch(seen.at(-1).messages.at(-1).content, /did not keep the text/);
+});
+
+test("a reply that is one of the field's own options is presented as an answer, even when it reads like declining", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "Veteran status?", ref: "e1" })] },
+    { tool_calls: [call("select_option", { ref: "e1", text: "I don't wish to answer" })] },
+  );
+  const step = make(request);
+  const obs = (id) => observation([el("e1", "select", "Veteran Status", { required: false, options: ["I am a veteran", "I don't wish to answer"] })], { observation_id: id });
+  await step(body(obs("obs-1")));
+  const plan = await step(body(obs("obs-2"), { user_reply: "I don't wish to answer" }));
+  assert.match(seen.at(-1).look.results[0].content, /one of the field's own options is an answer/);
+  assert.equal(plan.actions[0].text, "I don't wish to answer");
+});
+
+test("an answer the page accepts is not asked for again", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { question: "What mobile number should I use?", ref: "e1" })] },
+    { tool_calls: [call("ask_user", { question: "Which number, again?", ref: "e1" })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "12345" })] },
+  );
+  const step = make(request);
+  await step(body(observation([el("e1", "textbox", "Mobile")])));
+  await step(body(observation([el("e1", "textbox", "Mobile")], { observation_id: "obs-2" }), { user_reply: "12345" }));
+  assert.match(seen.at(-1).look.results[0].content, /already answered this/);
+});
+
 test("a declined required radio group counts as asked whichever option the question pointed at", async () => {
   const { request } = scripted(
     { tool_calls: [call("ask_user", { question: "Do you require sponsorship?", ref: "e2" })] },
@@ -902,6 +1113,13 @@ test("a declined required radio group counts as asked whichever option the quest
   await step(body(obs));
   const plan = await step(body(observation(obs.elements, { observation_id: "obs-2" }), { user_reply: "Please skip this question and move on." }));
   assert.equal(plan.status, "ready_for_review");
+});
+
+test("the agent is told to finish only on the form's last step", async () => {
+  const { request, seen } = scripted({ tool_calls: [call("done", { summary: "ready" })] });
+  await make(request)(body(observation([el("e1", "textbox", "Name", { value: "Asha" })])));
+  assert.match(seen[0].messages[0].content, /done belongs on the last one/);
+  assert.match(seen[0].messages[0].content, /Call done earlier only when a required field left for the user keeps the form from moving on/);
 });
 
 test("system prompt tells the agent to include all earlier silent first-pass writes in its fill summary", async () => {
@@ -986,4 +1204,239 @@ test("already_applied ends the run with status already_applied and preserves its
   const plan = await step(body(observation([], { text: "You have already applied to this position." })));
   assert.equal(plan.status, "already_applied");
   assert.equal(plan.message, "The site confirms you have already applied to this role.");
+});
+
+test("ask_user preserves optional choices array and deliver records formatted writes and uploads in filled", async () => {
+  const { request } = scripted({
+    tool_calls: [{ name: "ask_user", arguments: { ref: "e1", question: "Comfort level?", choices: ["Not comfortable", "Expert", "Expert"], notes: [] } }],
+  });
+  const step = make(request);
+  const obs = observation([
+    { ref: "e1", role: "textbox", name: "Comfort level", required: true, value: "" },
+    { ref: "e2", role: "textbox", name: "Expected CTC", required: true, value: "" },
+    { ref: "e3", role: "file", name: "Resume", required: true, value: "" },
+  ]);
+  const asked = await step(body(obs));
+  assert.equal(asked.status, "ask_user");
+  assert.deepEqual(asked.question.choices, ["Not comfortable", "Expert"]);
+
+  const { request: req2 } = scripted(
+    { tool_calls: [
+      { name: "type_text", arguments: { ref: "e2", text: "2200000" } },
+      { name: "upload", arguments: { ref: "e3", file: "resume" } },
+    ] },
+    { tool_calls: [{ name: "done", arguments: { summary: "Done." } }] },
+  );
+  const step2 = formAgent({}, { ...profile, has_resume_file: true, resume_url: "/api/resume" }, { title: "Engineer", company_name: "Acme", location: "Berlin", description: "Build things." }, req2, undefined, true, undefined, { vision: false });
+  const obs2 = observation([
+    { ref: "e2", role: "textbox", name: "Expected CTC", required: true, value: "" },
+    { ref: "e3", role: "file", name: "Resume", required: true, value: "" },
+  ]);
+  const act = await step2(body(obs2));
+  const after = observation([
+    { ref: "e2", role: "textbox", name: "Expected CTC", required: true, value: "22,00,000" },
+    { ref: "e3", role: "file", name: "Resume", required: true, value: "resume.pdf" },
+  ], { observation_id: "obs-2" });
+  const done = await step2(body(after, {
+    results: [
+      { index: 0, command_id: act.actions[0].command_id, ok: true, result: { verified: false, changed: true, committed: "22,00,000" } },
+      { index: 1, command_id: act.actions[1].command_id, ok: true, result: { value: "resume.pdf" } },
+    ],
+  }));
+  assert.deepEqual(done.filled.map((f) => [f.label, f.value]).sort(), [
+    ["Expected CTC", "22,00,000"],
+    ["Resume", "resume.pdf"],
+  ]);
+});
+
+test("after user_reply, agent may combine a plain write with ask_user for the next independent field and recover on ask_deferred", async () => {
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Expected salary?" })] },
+    { tool_calls: [
+      call("type_text", { ref: "e1", text: "90000" }),
+      call("ask_user", { ref: "e2", question: "Notice period?" }),
+    ] },
+    { tool_calls: [call("type_text", { ref: "e2", text: "2 weeks" })] },
+  );
+  const step = make(request);
+  const obs1 = observation([
+    el("e1", "textbox", "Expected salary"),
+    el("e2", "textbox", "Notice period"),
+  ]);
+  const first = await step(body(obs1));
+  assert.equal(first.status, "ask_user");
+  const combined = await step(body(obs1, { user_reply: "90000" }));
+  assert.equal(combined.status, "ask_user");
+  assert.equal(combined.actions.length, 1);
+  assert.equal(combined.actions[0].type, "type");
+  assert.equal(combined.actions[0].ref, "e1");
+  assert.equal(combined.question.ref, "e2");
+
+  const obs2 = observation([
+    el("e1", "textbox", "Expected salary", { value: "90000" }),
+    el("e2", "textbox", "Notice period"),
+  ], { observation_id: "obs-2" });
+  const done = await step(body(obs2, {
+    user_reply: "2 weeks",
+    results: [{ index: 0, command_id: combined.actions[0].command_id, ok: true, result: { verified: true, committed: "90000" } }],
+  }));
+  assert.equal(done.filled.some((f) => f.label === "Expected salary" && f.value === "90000"), true);
+  assert.ok(seen.length >= 3);
+
+  // When ask_deferred is true, the question is not counted as asked and can be asked again.
+  const { request: reqDef } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Expected salary?" })] },
+    { tool_calls: [
+      call("type_text", { ref: "e1", text: "90000" }),
+      call("ask_user", { ref: "e2", question: "Notice period?" }),
+    ] },
+    { tool_calls: [call("ask_user", { ref: "e2", question: "Notice period?" })] },
+  );
+  const stepDef = make(reqDef);
+  await stepDef(body(obs1));
+  const c2 = await stepDef(body(obs1, { user_reply: "90000" }));
+  const reasked = await stepDef(body(obs1, {
+    ask_deferred: true,
+    results: [{ index: 0, command_id: c2.actions[0].command_id, ok: false, detail: "Rejected" }],
+  }));
+  assert.equal(reasked.status, "ask_user");
+  assert.equal(reasked.question.ref, "e2");
+});
+
+test("without user_reply, ask_user after actions is still deferred in the same turn", async () => {
+  const { request } = scripted(
+    { tool_calls: [
+      call("type_text", { ref: "e1", text: "Ada" }),
+      call("ask_user", { ref: "e2", question: "Notice period?" }),
+    ] },
+  );
+  const step = make(request);
+  const obs = observation([
+    el("e1", "textbox", "First name"),
+    el("e2", "textbox", "Notice period"),
+  ]);
+  const res = await step(body(obs));
+  assert.equal(res.status, "continue");
+  assert.equal(res.question, null);
+});
+
+test("a queued batch answer whose prompt lacked an instruction tells the model what was shown and allows one re-ask", async () => {
+  const questionWithInstruction = 'Why Hugging Face? Start your answer with "GPU-poor and proud 🤗".';
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: questionWithInstruction })] },
+    // After seeing that the user only saw "Why Hugging Face", the model re-asks with the instruction.
+    { tool_calls: [call("ask_user", { ref: "e1", question: questionWithInstruction })] },
+    // After the user replies directly, a 3rd ask is refused and the model writes the updated answer.
+    { tool_calls: [call("ask_user", { ref: "e1", question: questionWithInstruction })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "GPU-poor and proud 🤗 I love open-source ML." })] },
+  );
+  const step = make(request);
+  const obs = observation([el("e1", "textarea", "Why Hugging Face")]);
+
+  const first = await step(body(obs));
+  assert.equal(first.status, "ask_user");
+  assert.equal(first.question.ref, "e1");
+
+  // Delivered from QuestionQueue: user only saw the bare label without the instruction.
+  const reasked = await step(body(observation(obs.elements, { observation_id: "obs-2" }), {
+    user_reply: "I love open-source ML.\n\n[prompt_shown]: Why Hugging Face",
+  }));
+  assert.match(seen[1].look.results[0].content, /I love open-source ML\./);
+  assert.match(seen[1].look.results[0].content, /Why Hugging Face/);
+  assert.doesNotMatch(seen[1].look.results[0].content, /\[prompt_shown\]/);
+  assert.equal(reasked.status, "ask_user", "both st.asked and st.gs.answers allow one re-ask after a queued answer");
+  assert.equal(reasked.question.text, questionWithInstruction);
+
+  // User replies directly with the updated answer; a 3rd ask must be refused so the model writes it.
+  const written = await step(body(observation(obs.elements, { observation_id: "obs-3" }), {
+    user_reply: "GPU-poor and proud 🤗 I love open-source ML.",
+  }));
+  assert.match(seen[3].look.results[0].content, /already asked|already answered/i);
+  assert.equal(written.status, "continue");
+  assert.equal(written.actions[0].type, "type");
+  assert.equal(written.actions[0].text, "GPU-poor and proud 🤗 I love open-source ML.");
+});
+
+test("a queued answer for a legal/choice field strips the prompt_shown suffix so the consent guard still accepts it", async () => {
+  const { request } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Do you require visa sponsorship?" })] },
+    { tool_calls: [call("check", { ref: "e2", checked: true })] },
+  );
+  const step = make(request);
+  const obs = observation([
+    el("e1", "radio", "Yes", { group: "Do you require visa sponsorship?", checked: false }),
+    el("e2", "radio", "No", { group: "Do you require visa sponsorship?", checked: false }),
+  ]);
+  await step(body(obs));
+  const chosen = await step(body(observation(obs.elements, { observation_id: "obs-2" }), {
+    user_reply: "No\n\n[prompt_shown]: Do you require visa sponsorship?",
+  }));
+  assert.equal(chosen.status, "continue");
+  assert.deepEqual([chosen.actions[0].type, chosen.actions[0].ref, chosen.actions[0].checked], ["check", "e2", true]);
+});
+
+test("ask_user notes persist across close and reopen even when refs shift and the later ask_user passes notes: []", async () => {
+  let savedState = null;
+  const { request: req1 } = scripted({
+    tool_calls: [call("ask_user", {
+      ref: "e1",
+      question: "Are you eligible to work here?",
+      notes: [
+        { ref: "e3", note: 'Start your first answer with "GPU-poor and proud 🤗".' },
+        { ref: "e4", note: "Answer for France." },
+      ],
+    })],
+  });
+  const obs1 = observation([
+    el("e1", "radio", "Yes", { group: "Eligible to work?", checked: false }),
+    el("e2", "textbox", "How did you hear about us?"),
+    el("e3", "textarea", "Why Hugging Face"),
+    el("e4", "radio", "Yes", { group: "Work authorization", checked: false }),
+    el("e5", "radio", "No", { group: "Work authorization", checked: false }),
+  ]);
+  const first = await make(req1, { onState: (s) => { savedState = s; } })(body(obs1));
+  assert.equal(first.status, "ask_user");
+  assert.equal(first.unresolved.find((u) => u.label === "Why Hugging Face")?.note, 'Start your first answer with "GPU-poor and proud 🤗".');
+  assert.equal(first.unresolved.find((u) => u.label === "Work authorization")?.note, "Answer for France.");
+  assert.ok(savedState, "state was saved before close");
+
+  // Reopen: new agent instance from savedState, shifted refs, and model passes notes: [] on its 2nd ask_user.
+  const { request: req2 } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e12", question: "How did you hear about us?", notes: [] })] },
+    { tool_calls: [call("ask_user", { ref: "e11", question: "Are you eligible to work here?", notes: [{ ref: "e13", note: "Updated instruction." }] })] },
+  );
+  const obs2 = observation([
+    el("e11", "radio", "Yes", { group: "Eligible to work?", checked: false }),
+    el("e12", "textbox", "How did you hear about us?"),
+    el("e13", "textarea", "Why Hugging Face"),
+    el("e14", "radio", "No", { group: "Work authorization", checked: false }),
+    el("e15", "radio", "Yes", { group: "Work authorization", checked: false }),
+  ], { observation_id: "obs-2" });
+  const reopenedStep = make(req2, { state: savedState });
+  const reopened = await reopenedStep(body(obs2));
+  assert.equal(reopened.status, "ask_user");
+  assert.equal(reopened.unresolved.find((u) => u.label === "Why Hugging Face")?.note, 'Start your first answer with "GPU-poor and proud 🤗".');
+  assert.equal(reopened.unresolved.find((u) => u.label === "Work authorization")?.note, "Answer for France.");
+
+  // A newer note on a later ask_user overrides the persisted one.
+  const updated = await reopenedStep(body(observation(obs2.elements, { observation_id: "obs-3" })));
+  assert.equal(updated.unresolved.find((u) => u.label === "Why Hugging Face")?.note, "Updated instruction.");
+});
+
+test("queued prompt_shown preserves a long label plus posting note beyond 300 characters", async () => {
+  const longLabel = "Why Hugging Face, and where would you make the biggest difference in this role? Write it yourself, in your own words. We read every answer and we're after the specifics only you could give us, so generic or copy-pasted ones won't get far. 🤗";
+  const note = 'The posting asks you to start your first application answer with the exact phrase "GPU-poor and proud 🤗".';
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: `${longLabel} ${note}` })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "My answer." })] },
+  );
+  const step = make(request);
+  const obs = observation([el("e1", "textarea", longLabel)]);
+  await step(body(obs));
+  const written = await step(body(observation(obs.elements, { observation_id: "obs-2" }), {
+    user_reply: `My answer.\n\n[prompt_shown]: ${longLabel} (${note})`,
+  }));
+  assert.match(seen[1].look.results[0].content, /GPU-poor and proud/, "the note after a long label must not be truncated");
+  assert.equal(written.status, "continue");
+  assert.equal(written.actions[0].text, "My answer.");
 });

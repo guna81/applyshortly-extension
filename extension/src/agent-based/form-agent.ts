@@ -21,12 +21,14 @@ const MAX_TURNS = 10; // model calls in one planning step without acting on the 
 const MAX_REFUSED = 4; // consecutive refused turns before the user is asked
 const MAX_NUDGES = 2;
 const MAX_HISTORY = 16; // recent messages; durable answers/instructions are repeated in the current snapshot
+const HISTORY_COMPACT_CHARS = 48_000; // keep earlier snapshots immutable for prefix caching until history grows past this or MAX_HISTORY
+const COMPACT_KEEP = MAX_HISTORY - 4; // leave headroom after compaction so the next few turns stay cache-stable
 const MAX_QUESTIONS = 30;
 const OLD_RESULT = 400; // characters kept of a tool result once a newer page message exists
 export const MAX_INPUT_TOKENS = 1_000_000; // per application run (set 2026-11-18): the input sent to the model, estimated as characters / 4, history included
 const MAX_PAGE_READS = 2;
-// The "Draft it for me" button on the agent's question. A draft request typed in the user's own words is not matched here: the model reads it as the user's say (agent-prompt.js).
-const DRAFT_REQUEST = "Draft it for me";
+// The "Draft answer" button on the agent's question (also accepts legacy "Draft it for me" from the web app). A draft request typed in the user's own words is not matched here: the model reads it as the user's say (agent-prompt.js).
+const DRAFT_REQUESTS = new Set(["Draft answer", "Draft it for me"]);
 const UI_ACTIONS = ["draft", "skip", "on_page"];
 const READ_TOOLS = new Set(["find", "read_page", "get_page_text", "screenshot", "read_console", "read_network", "web_fetch", "search_saved_answers"]);
 const ACTION_TOOLS = new Set(["type_text", "select_option", "press_key", "click", "click_at", "check", "upload", "scroll", "wait", "wait_for", "hover", "drag", "switch_tab", "fill_form", "options", "review"]);
@@ -35,7 +37,15 @@ const ALIAS: Record<string, string> = { type_text: "type", select_option: "selec
 const ENDS_BATCH = new Set(["click", "press", "scroll", "switch_tab", "wait", "wait_for", "drag", "review", "options"]);
 const ALONE = new Set(["review", "options", "wait", "wait_for", "switch_tab"]);
 
-const blankState = (): any => ({ session: crypto.randomUUID(), messages: [], pending: [], carry: [], gs: newGuardState(), asked: [], answered: [], doneRefusals: 0, nudges: 0, questions: 0, tokens: 0, refusedTurns: 0, typedLinks: [], pages: {}, saved: {}, searchedAnswers: [], filled: {}, verified: {}, unverified: {}, observed: {}, pageContext: null, pageText: null, instructions: [] });
+const SEEN_MARKER = "\n\n[prompt_shown]: ";
+const unpackUserReply = (raw: unknown): { reply: string; promptShown: string } => {
+  const text = String(raw ?? "");
+  const idx = text.lastIndexOf(SEEN_MARKER);
+  if (idx < 0) return { reply: text, promptShown: "" };
+  return { reply: text.slice(0, idx), promptShown: text.slice(idx + SEEN_MARKER.length).trim() };
+};
+
+const blankState = (): any => ({ session: crypto.randomUUID(), messages: [], pending: [], carry: [], gs: newGuardState(), asked: [], answered: [], reaskedQueued: [], fieldNotes: {}, doneRefusals: 0, nudges: 0, questions: 0, tokens: 0, refusedTurns: 0, typedLinks: [], pages: {}, saved: {}, searchedAnswers: [], filled: {}, verified: {}, unverified: {}, observed: {}, pageContext: null, pageText: null, instructions: [] });
 const clone = (value: any) => JSON.parse(JSON.stringify(value));
 const cut = (value: any, size: number) => String(value ?? "").slice(0, size);
 const isObject = (value: any): boolean => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -89,8 +99,13 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   const note = (key: string, value: any) => { if (options.debug === true) debugNotes.push({ [key]: value }); };
 
   const newId = () => `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
-  /** The history as the platform takes it: older snapshots shrunk, the oldest pair dropped past the limit. */
+  /** The history as the platform takes it: kept immutable while small for prompt-cache reuse;
+   *  older snapshots/results shrink and oldest pairs drop once the window or char budget is exceeded. */
   const compact = () => {
+    const totalChars = st.messages.reduce((sum: number, m: any) => (
+      sum + String(m.text ?? "").length + (m.results ?? []).reduce((s: number, r: any) => s + String(r.content ?? "").length, 0)
+    ), 0);
+    if (st.messages.length <= MAX_HISTORY && totalChars <= HISTORY_COMPACT_CHARS) return;
     const lastUser = st.messages.findLastIndex((m: any) => m.role === "user");
     st.messages.forEach((m: any, i: number) => {
       if (m.role !== "user" || i === lastUser) return;
@@ -98,7 +113,8 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       // An old tool result (a page read can be 29,000 characters) is kept short: the model has acted on it. The call ids stay, so every call is still answered.
       if (m.results?.length) m.results = m.results.map((r: any) => (String(r.content ?? "").length > OLD_RESULT ? { ...r, content: `${cut(r.content, OLD_RESULT)} … (shortened: an older result)` } : r));
     });
-    while (st.messages.length > MAX_HISTORY) {
+    const targetLen = st.messages.length > MAX_HISTORY ? COMPACT_KEEP : MAX_HISTORY;
+    while (st.messages.length > targetLen) {
       st.messages.splice(0, 2);
       if (st.messages[0]?.role === "user") st.messages[0].results = []; // they answered a message that is gone
     }
@@ -146,15 +162,26 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
             else st.unverified[item.ref] = true;
           }
           if (["type", "select"].includes(item.type) && !(r.ok !== false && shown?.verified === true)) guards.noteAttempt(st.gs, obs, item.ref);
-          if (r.ok !== false && shown?.verified === true && ["type", "select", "check"].includes(item.type)) {
-            guards.noteWrite(st.gs, obs, item.ref);
-            const verified = obs.elements.find((e: any) => e.ref === item.ref);
-            if (verified) st.verified[item.ref] = JSON.stringify([obs.url, obs.document_id, snapElement(verified)]);
+          if (fresh && ["type", "select"].includes(item.type) && !pendingPicker) {
+            const id = guards.identity(obs, fresh);
+            st.notTaken = (st.notTaken ?? []).filter((key: string) => key !== id);
+            if (r.ok === false || (shown?.verified === false && !shown?.changed)) st.notTaken.push(id);
+          }
+          const acceptedWrite = r.ok !== false && !pendingPicker && (
+            (item.type === "upload")
+            || (["type", "select", "check"].includes(item.type) && (shown?.verified === true || shown?.changed === true))
+          );
+          if (acceptedWrite) {
+            if (shown?.verified === true) {
+              guards.noteWrite(st.gs, obs, item.ref, item.type === "type");
+              const verified = obs.elements.find((e: any) => e.ref === item.ref);
+              if (verified) st.verified[item.ref] = JSON.stringify([obs.url, obs.document_id, snapElement(verified)]);
+            }
             const field = obs.elements.find((e: any) => e.ref === item.ref);
             if (field) {
               const id = guards.identity(obs, field);
               const kind = ["textarea", "select", "combobox", "radio", "checkbox", "file"].includes(field.role) ? field.role : "text";
-              const written = cut(item.value ?? field.value ?? field.name, 1000);
+              const written = cut(shown?.committed ?? shown?.value ?? item.value ?? field.value ?? field.name, 1000);
               const matchedSavedId = st.gs.answers[id] === undefined ? findSavedAnswerId(written) : null;
               const source = st.gs.answers[id] !== undefined ? "user" : matchedSavedId !== null ? "answer_bank" : "llm";
               st.filled[id] = { label: cut(field.group || field.name, 500), value: written, kind, source, needs_review: source === "llm", required: Boolean(field.required), ...(matchedSavedId !== null ? { answer_id: matchedSavedId } : {}) };
@@ -164,9 +191,18 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         results.push({ id: p.id, content: lines.join("\n"), is_error: error });
       } else if (p.kind === "ask") {
         let content: string;
-        if (body.skip_question) { guards.skip(st.gs, obs, p.ref, p.question); content = "The user will fill this themselves on the page. Do not ask about it again and do not write to it."; }
+        let isError = false;
+        if (body.ask_deferred) {
+          const key = questionKey(p.question);
+          st.asked = st.asked.filter((k: string) => k !== key);
+          if (p.reaskQueued && p.field) st.reaskedQueued = (st.reaskedQueued ?? []).filter((id: string) => id !== p.field);
+          if (st.questions > 0) st.questions -= 1;
+          content = "Not asked yet: an earlier action in this turn failed or changed the page. Resolve that first and ask again if still needed.";
+          isError = true;
+        } else if (body.skip_question) { guards.skip(st.gs, obs, p.ref, p.question); content = "The user will fill this themselves on the page. Do not ask about it again and do not write to it."; }
         else if (body.user_reply) {
           replyUsed = true;
+          const { reply: replyValue, promptShown } = unpackUserReply(body.user_reply);
           const el = obs.elements.find((e: any) => e.ref === p.ref);
           const id = el ? guards.identity(obs, el) : (p.field ?? null);
           const group = el ? guards.groupKey(obs, el) : (p.group ?? null);
@@ -178,10 +214,13 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
             prevAnswer: id ? st.gs.answers[id] : undefined,
             prevGroupAnswer: group ? st.gs.groupAnswers[group] : undefined,
           });
-          guards.recordAnswer(st.gs, obs, p.ref, body.user_reply);
+          guards.recordAnswer(st.gs, obs, p.ref, replyValue);
           // The field's identity from when it was asked: refs can shift when the page changes before the reply arrives.
-          st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000) });
-          content = `The user replied: ${JSON.stringify(cut(body.user_reply, 1000))}. If this answers the pending question, use it (and if it declines or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
+          st.answered.push({ ref: p.ref, key: questionKey(p.question), id: id ?? p.field ?? null, group: group ?? p.group ?? null, answer: cut(replyValue, 1000), ...(el && rejectedValue(obs, el) ? { replacement: true } : {}), ...(promptShown ? { fromQueue: true } : {}) });
+          const queueNote = promptShown
+            ? ` Note: the user gave this answer earlier to a queued prompt that showed ${JSON.stringify(cut(promptShown, 700))}. Use their answer as given unless your question included a posting/page instruction that was NOT in that queued prompt (if an instruction was missing and this answer does not already satisfy it, call ask_user once more for this field).`
+            : "";
+          content = `The user replied: ${JSON.stringify(cut(replyValue, 1000))}.${queueNote} If this answers the pending question, use it: a reply that is one of the field's own options is an answer to select, even one like "I don't wish to answer" (and if it declines without naming an option or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). When writing a plain answer and another independent open question follows, emit the write and ask_user for the next question together in this turn unless it is a search/typeahead picker or may reveal a conditional follow-up. If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
         } else {
           content = body.user_message ? "The user sent a conversational message, not a field answer. Respond to that message; do not record it as an answer or fill the pending field from it." : "The user pressed Continue without answering (they may have dealt with it on the page). Look at the page again.";
           // Not answered (a chat message, Continue, or a session that ended and was reopened): the question may be asked
@@ -189,7 +228,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           const key = questionKey(p.question);
           st.asked = st.asked.filter((k: string) => k !== key);
         }
-        if (p.id) results.push({ id: p.id, content, is_error: false }); else notes.push(content);
+        if (p.id) results.push({ id: p.id, content, is_error: isError }); else notes.push(content);
       } else if (p.kind === "done") {
         if (body.user_reply) replyUsed = true;
         results.push({ id: p.id, content: body.user_reply || body.user_message ? `The user wrote: ${cut(body.user_reply || body.user_message, 1000)}` : "The user reviewed the form and continued. Look at the page again and carry on.", is_error: false });
@@ -301,12 +340,24 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           if (actions.length) { put("Not executed: the page changes after the actions above; look again next step.", true); ended = true; continue; }
           put(...(await look(c.name, args, ctx)));
         } else if (c.name === "ask_user") {
-          if (actions.length) { put("Not asked yet: the actions above run first. Ask again if you still need to.", true); ended = true; continue; }
+          const askEl = typeof args.ref === "string" ? obs.elements.find((e: any) => e.ref === args.ref) : null;
+          const askGroup = askEl ? guards.groupKey(obs, askEl) : null;
+          const touchesAsk = (a: any) => {
+            if (a.ref === args.ref) return true;
+            if (!askGroup || !a.ref) return false;
+            const el = obs.elements.find((e: any) => e.ref === a.ref);
+            return Boolean(el && guards.groupKey(obs, el) === askGroup);
+          };
+          const canFollowActions = Boolean(ctx.body.user_reply)
+            && actions.length > 0
+            && actions.every((a) => ["type", "select", "check"].includes(a.type))
+            && !actions.some(touchesAsk);
+          if (actions.length && !canFollowActions) { put("Not asked yet: the actions above run first. Ask again if you still need to.", true); ended = true; continue; }
           const qText = cut(args.question, 1000).trim() || message.result.message;
           const qActions = Array.isArray(args.actions) && args.actions.length ? args.actions : message.result.actions;
           const asked: any = checkQuestion({ ...args, question: qText, actions: qActions }, obs);
           if (asked.error) { put(asked.error, true); refused += 1; continue; }
-          terminal = { kind: "ask", id: c.id, ...asked }; put("Asked the user. Their answer arrives with the next snapshot."); results.pop(); ended = true;
+          terminal = { kind: "ask", id: c.id, ...asked }; ended = true;
         } else if (c.name === "posting_gone") {
           if (actions.length) { put("Not executed: the actions above run first. Call posting_gone again afterwards.", true); ended = true; continue; }
           terminal = { kind: "gone", id: c.id, reason: cut(args.reason, 1000).trim() || message.result.message }; ended = true;
@@ -327,11 +378,25 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           // `declined`, and only fields the user was actually asked about count, so done can never skip asking.
           const declinedRefs = new Set(Array.isArray(args.declined) ? args.declined.map(String) : []);
           // A choice group counts as asked when any of its options was (the scan reports a group by its first option).
-          const wasAsked = (f: any) => { const el = obs.elements.find((e: any) => e.ref === f.ref); const id = el ? guards.identity(obs, el) : null; const group = el ? guards.groupKey(obs, el) : null; return st.answered.some((a: any) => a.ref === f.ref || (id !== null && a.id === id) || (group !== null && a.group === group)); };
+          const wasAsked = (f: any) => answersFor(obs, f.ref).length > 0;
           const open = guards.missingRequired(obs, st.gs);
           const declined = open.filter((f: any) => declinedRefs.has(String(f.ref)) && wasAsked(f));
           const missing = open.filter((f: any) => !declined.includes(f));
-          if (missing.length) { put(`Required fields are still unanswered: ${JSON.stringify(missing.map((f: any) => ({ ref: f.ref, name: f.name })))}. Fill them from supported facts or ask the user before calling done. If the user already declined one you asked about, list its ref in declined.`, true); refused += 1; continue; }
+          if (missing.length) {
+            // Listing a field in `declined` settles it only once the user was asked, and a reply without a tool call pauses
+            // the run: name the fields that still have to be asked so the model does not loop on done or stop in text.
+            const named = (fields: any[]) => JSON.stringify(fields.map((f: any) => ({ ref: f.ref, name: f.name })));
+            const lost = missing.map((f: any) => ({ name: f.name, value: cut(lostValue(obs, f.ref), 300) })).filter((f: any) => f.value);
+            const unasked = missing.filter((f: any) => !wasAsked(f) && !lostValue(obs, f.ref));
+            const asked = missing.filter(wasAsked);
+            put([
+              `Required fields are still unanswered: ${named(missing)}. Fill them from supported facts or ask the user before calling done.`,
+              lost.length ? `You filled earlier, and they are blank again: ${JSON.stringify(lost)}. Fill them again with those values; do not ask.` : "",
+              unasked.length ? `The user has not been asked about ${named(unasked)} in this session, so declined does not settle them: call ask_user now with the ref of the first one. A text-only reply pauses the run.` : "",
+              asked.length ? `If the user declined ${named(asked)}, or the page still rejects the user's answer after you asked for another, list the ref in declined and name it in the summary.` : "",
+            ].filter(Boolean).join(" "), true);
+            refused += 1; continue;
+          }
           for (const f of declined) guards.skip(st.gs, obs, f.ref);
           // Optional applicability is a model decision (the full attention list is in the snapshot).
           // Refusing every blank optional follow-up forces questions even when its parent excludes it.
@@ -360,12 +425,24 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         if (ctx.tentativeReplies?.length && actions.some((a) => ["type", "select", "check", "upload"].includes(a.type)) && !actions.some(touchesPending)) {
           revertTentative();
         }
+        if (terminal?.kind === "ask") {
+          const askedField = terminal.question.ref ? ctx.obs.elements.find((e: any) => e.ref === terminal.question.ref) : null;
+          const askedFieldId = askedField ? guards.identity(ctx.obs, askedField) : null;
+          if (terminal.reaskQueued && askedFieldId) (st.reaskedQueued ??= []).push(askedFieldId);
+          pend.push({ kind: "ask", id: terminal.id, ref: terminal.question.ref ?? null, question: terminal.question.text, field: askedFieldId, group: askedField ? guards.groupKey(ctx.obs, askedField) : null, ...(terminal.reaskQueued ? { reaskQueued: true } : {}) });
+          const q = terminal.question;
+          st.asked.push(questionKey(q.text)); if (q.kind === "question") st.questions += 1;
+          st.carry = results; st.pending = pend; st.refusedTurns = 0;
+          return finish({ status: "ask_user", message: message.result.message || q.text, actions, question: q });
+        }
         st.carry = results; st.pending = pend; st.refusedTurns = 0;
         return finish({ status: "continue", message: message.result.message, actions });
       }
       if (terminal?.kind === "ask") {
         const askedField = terminal.question.ref ? ctx.obs.elements.find((e: any) => e.ref === terminal.question.ref) : null;
-        st.carry = results; st.pending = [{ kind: "ask", id: terminal.id, ref: terminal.question.ref ?? null, question: terminal.question.text, field: askedField ? guards.identity(ctx.obs, askedField) : null, group: askedField ? guards.groupKey(ctx.obs, askedField) : null }]; st.refusedTurns = 0;
+        const askedFieldId = askedField ? guards.identity(ctx.obs, askedField) : null;
+        if (terminal.reaskQueued && askedFieldId) (st.reaskedQueued ??= []).push(askedFieldId);
+        st.carry = results; st.pending = [{ kind: "ask", id: terminal.id, ref: terminal.question.ref ?? null, question: terminal.question.text, field: askedFieldId, group: askedField ? guards.groupKey(ctx.obs, askedField) : null, ...(terminal.reaskQueued ? { reaskQueued: true } : {}) }]; st.refusedTurns = 0;
         const q = terminal.question;
         st.asked.push(questionKey(q.text)); if (q.kind === "question") st.questions += 1;
         return finish({ status: "ask_user", message: message.result.message || q.text, question: q });
@@ -419,24 +496,62 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   };
 
   /** A question from the model, checked; or why it may not be asked. */
+  /** What the user answered about a field in this session, also after the page gave it a new ref. */
+  const answersFor = (obs: any, ref: string) => {
+    const el = obs.elements.find((e: any) => e.ref === ref);
+    const id = el ? guards.identity(obs, el) : null;
+    const group = el ? guards.groupKey(obs, el) : null;
+    return st.answered.filter((a: any) => a.ref === ref || (id !== null && a.id === id) || (group !== null && a.group === group));
+  };
+
+  /** The page shows an error for the field, or a write to it failed and left it blank. */
+  const rejectedValue = (obs: any, el: any) => Boolean(el.invalid || el.error)
+    || (!String(el.value ?? "").trim() && (st.notTaken ?? []).includes(guards.identity(obs, el)));
+
+  /** What the agent had filled in a field that is blank again (a reopened form, a pick the page lost). Not text the page refuses to keep, and not a box the user cleared. */
+  const lostValue = (obs: any, ref: string): string => {
+    const el = obs.elements.find((e: any) => e.ref === ref);
+    if (!el || el.user_edited || String(el.value ?? "").trim() || !["textbox", "textarea", "select", "combobox"].includes(el.role)) return "";
+    const id = guards.identity(obs, el);
+    return (st.gs.dropped ?? []).includes(id) || (st.notTaken ?? []).includes(id) ? "" : String(st.filled[id]?.value ?? "").trim();
+  };
+
   const checkQuestion = (args: any, obs: any) => {
     let text = cut(args.question, 1000).trim();
     if (!text) return { error: "ask_user needs the question text." };
     const target = args.ref ? obs.elements.find((e: any) => e.ref === args.ref) : null;
     if (!target) return { error: "ask_user needs the current field ref (or one option ref for a choice group). Read the snapshot and call again with ref; otherwise answers/skips cannot bind to the field." };
     if (guards.botCheck(target) || /\b(?:not a (?:robot|bot)|captcha|human verification)\b/i.test(text)) return { error: "A human check is the user's to complete on the page; leave it and continue with the rest of the form." };
-    if (st.asked.includes(questionKey(text))) { const given = st.answered.find((a: any) => a.key === questionKey(text)); return { error: given ? `You already asked this and the user answered: ${JSON.stringify(given.answer)}. Use it.` : "You already asked this. Do not ask the same question again; leave the field or call done." }; }
+    const targetId = guards.identity(obs, target);
+    const fieldAnswers = answersFor(obs, target.ref);
+    // An answer delivered from a queued/batch prompt may have lacked an instruction the agent included: allow one re-ask.
+    const canReaskQueued = fieldAnswers.length > 0
+      && fieldAnswers.every((a: any) => a.fromQueue)
+      && !(st.reaskedQueued ?? []).includes(targetId);
+    if (!canReaskQueued && st.asked.includes(questionKey(text))) { const given = st.answered.find((a: any) => a.key === questionKey(text)); return { error: given ? `You already asked this and the user answered: ${JSON.stringify(given.answer)}. Use it.` : "You already asked this. Do not ask the same question again; leave the field or call done." }; }
     if (target && guards.isSkipped(st.gs, obs, target)) return { error: "The user said they will fill that themselves on the page: do not ask about it." };
-    if (target && st.gs.answers[guards.identity(obs, target)] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[guards.identity(obs, target)])}. Use it.` };
-    if (target && !guards.open(obs, target) && !target.invalid && !target.error) return { error: "That field already has an answer. Look at the snapshot, then continue with what is still empty." };
+    // An answer the page rejects is not settled: only the user can give another one. Asked for once, then the field is theirs.
+    const rejected = rejectedValue(obs, target);
+    if (rejected && fieldAnswers.some((a: any) => a.replacement)) return { error: "The page also rejects the replacement the user gave. Do not ask again: continue with the other fields, then call done with this ref in declined and name the field in the summary." };
+    if (target && !rejected && !canReaskQueued && st.gs.answers[targetId] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[targetId])}. Use it. If the page does not take it, you may ask once for another answer, saying what the field needs.` };
+    const lost = lostValue(obs, target.ref);
+    if (lost && !(st.putBack ?? []).includes(guards.identity(obs, target))) {
+      (st.putBack ??= []).push(guards.identity(obs, target)); // said once per field: if it is lost again, the user may be asked
+      return { error: `You filled this earlier with ${JSON.stringify(cut(lost, 300))} and it is blank again. Fill it again with that value instead of asking.` };
+    }
+    const stillBlank = Boolean(target?.required) && guards.missingRequired(obs, st.gs).some((f: any) => f.ref === target.ref);
+    if (target && !guards.open(obs, target) && !rejected && !stillBlank) return { error: "That field already has an answer. Look at the snapshot, then continue with what is still empty." };
     if (st.questions >= MAX_QUESTIONS) return { error: "Enough questions were asked in this run. Leave the remaining fields for the user's review and call done." };
     const isField = Boolean(target && (guards.formRoles.includes(target.role) || isChoiceOption(target)));
     const actions = isField
       ? [...new Set(Array.isArray(args.actions) ? args.actions.filter((a: any) => ["draft", "skip", "on_page"].includes(a) && !(a === "skip" && target?.required === true)) : [])]
       : [];
+    const choices = Array.isArray(args.choices)
+      ? [...new Set(args.choices.map((c: any) => cut(c, 200).trim()).filter(Boolean))].slice(0, 30)
+      : [];
     // How to answer the other open fields, from the posting or page, shown with their queued questions.
     const notes = Array.isArray(args.notes) ? args.notes.filter((n: any) => isObject(n) && typeof n.ref === "string" && String(n.note ?? "").trim()).slice(0, 30).map((n: any) => ({ ref: n.ref, note: cut(n.note, 300).trim() })) : [];
-    return { question: { kind: "question", ref: target ? target.ref : null, text, optional: target?.required === false, actions, ...(notes.length ? { notes } : {}) } };
+    return { question: { kind: "question", ref: target ? target.ref : null, text, optional: target?.required === false, actions, ...(choices.length ? { choices } : {}), ...(notes.length ? { notes } : {}) }, ...(canReaskQueued ? { reaskQueued: true } : {}) };
   };
 
   const findSavedAnswerId = (value: string): number | null => {
@@ -486,12 +601,12 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
   const planStep = async (inputBody: any) => {
     let body = inputBody;
     const obs = normalizeObservation(body.observation);
-    // The "Draft it for me" button on the agent's question: tells the model to draft that one field regardless of the "Auto-draft open-ended answers" switch.
-    if (String(body.user_reply ?? "") === DRAFT_REQUEST) {
+    // The "Draft answer" button on the agent's question: tells the model to draft that one field regardless of the "Auto-draft open-ended answers" switch.
+    if (DRAFT_REQUESTS.has(String(body.user_reply ?? ""))) {
       body = { ...body, user_reply: undefined, user_message: "Draft it for me: write the answer to the pending question yourself, as long as the question asks for, using only my profile, the job and my earlier answers. Never invent legal status, consent, employment, numbers or qualifications; ask if a needed fact is missing." };
     }
     if (body.user_message) st.instructions.push(cut(body.user_message, 2000));
-    st.typedLinks = addTypedLinks(addTypedLinks(st.typedLinks, body.user_message), body.user_reply);
+    st.typedLinks = addTypedLinks(addTypedLinks(st.typedLinks, body.user_message), unpackUserReply(body.user_reply).reply);
     const base = { guarded_commands: true, agent_engine: "ai_led", session_id: st.session, actions: [], filled: Object.values(st.filled), unresolved: [], question: null, ...(vision ? { want_screenshot: true, annotate_screenshot: true } : {}) };
     // A sign-in or verification the user must do on the page is theirs; the model is not asked.
     if (obs.blockers?.some((b: string) => b !== "captcha" || !hasApplicationFields(obs))) return { ...base, status: "ask_user", message: "", question: { kind: "blocker", text: "Complete the sign-in or verification on the page, then Continue." } };
@@ -528,6 +643,8 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     const signatures = Object.fromEntries(obs.elements.map((el: any) => [el.ref, JSON.stringify(snapElement(el))]));
     const auxiliary = (el: any) => !guards.formRoles.includes(el.role) && !isChoiceOption(el);
     const unchangedControls = obs.elements.filter((el: any) => auxiliary(el) && samePage && st.observed[el.ref] === signatures[el.ref] && !el.invalid && !el.error && !el.expanded);
+    const dropped = guards.droppedText(st.gs, obs);
+    if (dropped.length) notes.push(`The page did not keep the text you typed into ${JSON.stringify(dropped)}. Such a box usually keeps only picks from its suggestions: use select_option with one item per call, never a list of items as one text, and check that each pick stays before reporting it as filled.`);
     const text = snapshotText(obs, { saved, answersTotal, notes, userMessage: body.user_message ? cut(body.user_message, 2000) : "", skipped: st.gs.labels, fillOptional: options.fillOptional !== false, allowDrafts: draftsOn(), autoApply: options.autoApply === true, links: st.typedLinks, stuck,
       // Keep every open/unverified field. Settled groups include unchecked siblings; page truth is never repaired from cache.
       omit: (el: any) => {
@@ -547,7 +664,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     const plan = final.outcome;
     compact();
     const response: any = { ...base, filled: Object.values(st.filled), status: plan.status, message: cut(plan.message, 1000), actions: plan.actions ?? [], question: plan.question ?? null };
-    if (plan.question) { response.question = { kind: plan.question.kind, text: cut(plan.question.text, 1000), ref: plan.question.ref ?? null, optional: Boolean(plan.question.optional), ...(plan.question.actions ? { actions: plan.question.actions } : {}) }; }
+    if (plan.question) { response.question = { kind: plan.question.kind, text: cut(plan.question.text, 1000), ref: plan.question.ref ?? null, optional: Boolean(plan.question.optional), ...(plan.question.actions ? { actions: plan.question.actions } : {}), ...(plan.question.choices ? { choices: plan.question.choices } : {}) }; }
     // Report what is still open whenever the form goes back to the person: on review, and on a hand-back (a blocker such as
     // "could not continue"), so the panel, the Applications page and tests see which fields still need them.
     if (response.status === "ready_for_review" || response.question?.kind === "blocker") {
@@ -558,13 +675,25 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         .map((f: any) => ({ label: f.name || "the open field", required: Boolean(f.required) }));
     } else if (response.status === "ask_user" && response.question?.ref) {
       // A field question also lists every other field still open on the page, so a run that stops for answers can put
-      // them all to the person together instead of one per session.
+      // them all to the person together instead of one per session. Persist notes by field identity so later ask_user
+      // turns (including after a close and reopen, when refs may shift) keep the posting/page instructions.
       const left = attention(obs);
       const notes: any[] = Array.isArray(plan.question?.notes) ? plan.question.notes : [];
+      const savedNotes = (st.fieldNotes ??= {});
+      for (const n of notes) {
+        const el = obs.elements.find((e: any) => e.ref === n.ref);
+        if (!el) continue;
+        savedNotes[guards.identity(obs, el)] = n.note;
+        const gKey = guards.groupKey(obs, el);
+        if (gKey) savedNotes[gKey] = n.note;
+      }
       const item = (f: any, required: boolean) => {
         const el = obs.elements.find((e: any) => e.ref === f.ref) ?? f;
         const choices = (el.group ? optionsOf(obs.elements, el).map((m: any) => m.name) : Array.isArray(el.options) ? el.options : []).filter(Boolean).slice(0, 30);
-        const note = notes.find((n: any) => n.ref === f.ref || (el.group && obs.elements.some((e: any) => e.ref === n.ref && e.group === el.group)))?.note;
+        const gKey = guards.groupKey(obs, el);
+        const note = notes.find((n: any) => n.ref === f.ref || (el.group && obs.elements.some((e: any) => e.ref === n.ref && e.group === el.group)))?.note
+          ?? savedNotes[guards.identity(obs, el)]
+          ?? (gKey ? savedNotes[gKey] : undefined);
         return { ref: f.ref, label: el.group || el.name || "the open field", role: el.role, required, ...(choices.length ? { options: choices } : {}), ...(note ? { note } : {}) };
       };
       response.unresolved = [...left.required.map((f: any) => item(f, true)), ...left.optional.map((f: any) => item(f, false))].filter((f: any) => f.role !== "file");

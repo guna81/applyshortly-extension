@@ -21,7 +21,7 @@ Features
 - See fields that are filled, need input or need review.
 - Request optional AI drafts and use the on-page assistant.
 - Track supported applications in your ApplyShortly account.
-- Turn on the Auto apply switch (under the chat in the panel; or use the panel's Submit button) to click the employer website’s Submit button after a three-second countdown with Cancel. Closing or minimising the panel cancels it.
+- Turn on the Auto apply switch (under the chat in the panel) to click the employer website’s Submit button after a three-second countdown with Cancel (closing or minimising the panel cancels it), or use the panel's Submit button to submit directly after the same checks.
 
 Auto apply checks detected required fields, browser-reported invalid fields, a single identifiable Submit button and tracked application status. It refuses when a tracked application was already sent or needs verification. Form support varies by website; custom controls, uploads, consent steps and embedded forms can need manual input. Checks do not guarantee correct answers or employer acceptance. Review AI drafts first: Auto apply can submit them as filled without separate approval of each draft. An attempted submission is not confirmed success.
 
@@ -263,9 +263,8 @@ HOW IT WORKS
 
 1. Sign in at https://www.applyshortly.com and set up your profile and saved answers.
 2. Open a job application: an Apply button with your match score appears on detected
-   job forms. Click it (or the toolbar icon, or press Alt+Shift+F) to open the sidebar,
-   and "Fill this form" starts filling. Hide the button on a site, or everywhere, from
-   the sidebar's Settings.
+   job forms. Click it to start filling directly, or use the toolbar icon (or Alt+Shift+F)
+   to open the sidebar. Hide the button on a site, or everywhere, from the sidebar's Settings.
 3. Review the answers and complete anything that needs your input. On supported forms,
    you can answer questions in the panel or request an AI draft.
 

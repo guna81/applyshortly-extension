@@ -136,6 +136,27 @@ test("a filled field is not overwritten, except by the agent's own earlier write
   assert.equal(vet(ctx, filled, { type: "type", ref: "e1", text: "Asha K" }).ok, true);
 });
 
+test("a value the page rejects can be replaced once the user answered for that field, unless they edited it on the page", () => {
+  const ctx = setup();
+  const with_ = (more) => page([el("e1", "textbox", "Mobile", { value: "555", invalid: true, error: "Please enter a valid Mobile.", ...more })]);
+  const type = { type: "type", ref: "e1", text: "12345" };
+  assert.match(vet(ctx, with_(), type).error, /overwrite/i);
+  ctx.guards.recordAnswer(ctx.state, with_(), "e1", "12345");
+  assert.equal(vet(ctx, with_(), type).ok, true);
+  assert.match(vet(ctx, with_({ user_edited: true }), type).error, /overwrite/i);
+  assert.match(vet(ctx, with_({ invalid: false, error: "" }), type).error, /overwrite/i);
+});
+
+test("a field the user cleared is filled only with what they then answered", () => {
+  const ctx = setup();
+  const with_ = (value) => page([el("e1", "textbox", "Skill Set", { value, user_edited: true })]);
+  const type = { type: "type", ref: "e1", text: "Python" };
+  assert.match(vet(ctx, with_(""), type).error, /overwrite/i);
+  ctx.guards.recordAnswer(ctx.state, with_(""), "e1", "Python");
+  assert.equal(vet(ctx, with_(""), type).ok, true);
+  assert.match(vet(ctx, with_("Java"), type).error, /overwrite/i);
+});
+
 test("a dropdown with a form default can be changed unless the user edited it", () => {
   const ctx = setup();
   const defaults = page([

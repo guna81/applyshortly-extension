@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { customFormCheck, formCheckInput, formCheckPrompt, formCheckVerdict } from "../src/shared/form-check.js";
+import { customFormCheck, formCheckCacheKey, formCheckInput, formCheckPrompt, formCheckVerdict } from "../src/shared/form-check.js";
 
 const PAGE = {
   title: "Talent to JOB Interest Form",
@@ -32,4 +32,21 @@ test("anything but a clear answer is unclear, which keeps the Apply button", asy
   assert.equal(await customFormCheck({}, input, async () => 'Sure: {"verdict":"application","reason":"hiring form"}'), "application");
   assert.equal(await customFormCheck({}, input, async () => "no json here"), "unclear");
   assert.equal(await customFormCheck({}, input, async () => "{broken"), "unclear");
+});
+
+test("formCheckCacheKey distinguishes different forms on the same URL", () => {
+  const contact = formCheckInput(
+    { title: "Careers", heading: "Contact", submitText: "Send", fields: [{ kind: "text", label: "Email" }, { kind: "textarea", label: "Message" }] },
+    "https://acme.test/careers",
+  );
+  const modal = formCheckInput(
+    { title: "Careers", heading: "Apply", submitText: "Submit application", fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "LinkedIn" }] },
+    "https://acme.test/careers",
+  );
+  const sameContact = formCheckInput(
+    { title: "Careers", heading: "Contact", submitText: "Send", fields: [{ kind: "textarea", label: "Message" }, { kind: "text", label: "Email" }] },
+    "https://acme.test/careers?utm=1",
+  );
+  assert.notEqual(formCheckCacheKey(contact), formCheckCacheKey(modal), "a modal form on the same URL gets its own cache key");
+  assert.equal(formCheckCacheKey(contact), formCheckCacheKey(sameContact), "the same form reuses its cache key");
 });

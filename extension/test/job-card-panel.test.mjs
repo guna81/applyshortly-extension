@@ -154,6 +154,76 @@ test("a job posting gets its match score, the card, and tailoring after a credit
   page.win.close();
 });
 
+test("a job page with no form shows Apply with its final score; a click starts the run that opens the form", async () => {
+  const page = jobPage();
+  let release;
+  page.handlers.jobScore = async () => {
+    await new Promise((r) => { release = r; });
+    return { ...CARD, status: "scored", llm: "done", scores: { ...CARD.scores, final: 86, provisional: false } };
+  };
+  await until(() => release, "scoring started");
+  assert.equal(page.shadow()?.querySelector(".launcher") ?? null, null, "the estimate doesn't show while the AI score is coming");
+  release();
+  const go = await until(() => page.shadow()?.querySelector(".launcher-go.job"), "Apply on the job page");
+  assert.equal(go.textContent, "Apply86% match");
+  assert.equal(go.getAttribute("aria-label"), "Apply, 86% match. Open this job's application form and fill it with ApplyShortly");
+  assert.equal(page.shadow().querySelector(".p"), null);
+
+  // × hides it on this page; the toolbar icon still opens the sidebar.
+  page.shadow().querySelector(".launcher-close").click();
+  assert.equal(page.shadow()?.querySelector(".launcher") ?? null, null);
+  page.message({ type: "toggleSidebar" });
+  await until(() => page.shadow()?.querySelector(".p.side"), "sidebar from the toolbar icon");
+  page.message({ type: "toggleSidebar" });
+  assert.equal(page.shadow()?.querySelector(".launcher") ?? null, null, "a hidden Apply stays hidden on this page");
+  await tick(50);
+  page.win.close();
+
+  // A click starts the run (it opens the job's application form, then fills it).
+  const again = jobPage();
+  again.handlers.jobScore = () => ({ ...CARD, status: "scored", llm: "done", scores: { ...CARD.scores, final: 86, provisional: false } });
+  (await until(() => again.shadow()?.querySelector(".launcher-go.job"), "Apply")).click();
+  await until(() => again.sent.some((m) => m.type === "start" && m.allowUntracked), "run started");
+  await tick(50);
+  again.win.close();
+
+  // On a page with both a job posting and an inline form, the button hides the provisional score
+  // while AI scoring runs, and dismissing it with × keeps it hidden even after scoring finishes.
+  let releaseBoth;
+  const both = jobPage({
+    html: `<script type="application/ld+json">${JSON.stringify(POSTING)}</script><h1>Senior Platform Engineer</h1><form><label for="cv">Resume / CV</label><input id="cv" type="file"><label for="fn">Full name</label><input id="fn"><button type="submit">Submit application</button></form>`,
+    hello: { mode: "idle", allowAutoDetect: true, autoShowLauncher: true, jobCheck: true },
+  });
+  both.handlers.jobScore = async () => {
+    await new Promise((r) => { releaseBoth = r; });
+    return { ...CARD, status: "scored", llm: "done", scores: { ...CARD.scores, final: 86, provisional: false } };
+  };
+  const bothGo = await until(() => both.shadow()?.querySelector(".launcher-go"), "Apply on form+job page");
+  await until(() => releaseBoth, "AI scoring in flight");
+  assert.equal(both.shadow()?.querySelector(".launcher-pct") ?? null, null, "provisional score is hidden while AI score is in flight");
+  assert.ok(bothGo);
+  both.shadow().querySelector(".launcher-close").click();
+  assert.equal(both.shadow()?.querySelector(".launcher") ?? null, null);
+  releaseBoth();
+  await tick(80);
+  assert.equal(both.shadow()?.querySelector(".launcher") ?? null, null, "finishing AI scoring does not bring back a dismissed Apply button");
+  both.message({ type: "toggleSidebar" });
+  await until(() => both.shadow()?.querySelector(".p.side"), "sidebar opens");
+  both.message({ type: "toggleSidebar" });
+  assert.equal(both.shadow()?.querySelector(".launcher") ?? null, null, "closing sidebar does not bring back a dismissed Apply button");
+  await tick(50);
+  both.win.close();
+});
+
+test("a job outside the user's preferences shows no Apply on the job page", async () => {
+  const page = jobPage();
+  page.handlers.jobCheck = () => ({ ...CARD, status: "filtered", llm: "unavailable", filter_reasons: ["Location"] });
+  await until(() => page.sent.some((m) => m.type === "jobCheck"), "checked");
+  await tick(100);
+  assert.equal(page.shadow()?.querySelector(".launcher") ?? null, null);
+  page.win.close();
+});
+
 test("nothing is sent when the setting is off or the page isn't a posting", async () => {
   const off = jobPage({ hello: { mode: "idle", allowAutoDetect: true, jobCheck: false } });
   await tick(1600);
@@ -175,6 +245,28 @@ test("with the setting off, the popup's check opens the card for this page only"
   const card = await until(() => page.shadow()?.querySelector(".p .match-num")?.textContent === "86%" && page.shadow().querySelector("details.match[open]"), "opened card");
   assert.match(card.textContent, /Strong match/);
   assert.equal(page.sent.find((m) => m.type === "jobCheck").fresh, true);
+  page.win.close();
+});
+
+test("a 404 from an older server stays quiet on auto-check and shows a clear message on manual check", async () => {
+  const page = jobPage();
+  page.handlers.jobCheck = () => {
+    const err = new Error("Not Found");
+    err.status = 404;
+    throw err;
+  };
+  await until(() => page.sent.some((m) => m.type === "jobCheck"), "auto-check sent");
+  await tick(50);
+  // Opening the sidebar after a 404 auto-check should not show a "Not Found" banner.
+  page.message({ type: "toggleSidebar" });
+  const side = await until(() => page.shadow()?.querySelector(".p.side"), "sidebar");
+  assert.equal(side.querySelector(".jc-err"), null);
+
+  // Asking to check manually explains why instead of showing raw "Not Found" with Try again.
+  page.message({ type: "jobCheckNow" });
+  const errBox = await until(() => page.shadow()?.querySelector(".jc-err"), "manual check error");
+  assert.match(errBox.textContent, /isn't available on this ApplyShortly server yet/i);
+  assert.equal(errBox.querySelector("button"), null);
   page.win.close();
 });
 
@@ -236,5 +328,60 @@ test("during a run, a question marks the Chat tab while Tailor is open, and a fo
   panel.agent(true);
   assert.ok(shadow()?.querySelector(".p.side"));
   assert.equal(selected(), "chat");
+  win.close();
+});
+
+test("a tracked job page with no form centers a status pill, title/company fallback, and stacked actions", async () => {
+  const dom = new JSDOM("<!doctype html><head><title>Eton Technologies Private Limited</title></head><body><h1>Careers</h1></body>", {
+    url: "https://eton.example/jobs/9", runScripts: "outside-only", pretendToBeVisual: true,
+  });
+  const win = dom.window;
+  win.CSS = { escape: (s) => String(s) };
+  win.Element.prototype.getClientRects = () => [{}];
+  const attach = win.Element.prototype.attachShadow;
+  win.Element.prototype.attachShadow = function () { return attach.call(this, { mode: "open" }); };
+  win.chrome = {
+    runtime: { id: "fixture", sendMessage: async () => ({}) },
+    storage: { onChanged: { addListener() {} }, local: { get: async () => ({}), set: async () => {} } },
+  };
+  for (const name of ["shared/ui/panel-model.js", "shared/ui/job-card.js", "shared/ui/panel-view.js"]) win.eval(src(name));
+  const sent = [];
+  let launched = 0;
+  let checked = 0;
+  const panel = win.JobHuntPanelView.create({
+    state: null, agent: null, job: null, chat: { lines: [], draft: "", pending: false },
+    submittedReported: false, AUTO_APPLY_DELAY_S: 8,
+    send: async (m) => {
+      sent.push(m);
+      if (m.type === "panelStatus") {
+        return {
+          configured: true, connected: true, dataNotice: true, hasProfile: true,
+          app: { id: 9, title: "Senior Backend Engineer", company_name: "Eton Technologies Private Limited", status: "queued" },
+        };
+      }
+      return {};
+    },
+    launch: () => { launched++; },
+    jobAct: (kind) => { if (kind === "check") checked++; },
+    formDetected: () => false,
+    run() {}, agentControl() {}, askAssistant() {}, autoApply() {}, markSubmitted() {}, outlineTarget: (f) => f.el,
+  });
+  const shadow = () => win.document.querySelector("jobhunt-autofill-panel")?.shadowRoot;
+  await panel.restore();
+  panel.openSidebar();
+  const pill = await until(() => shadow()?.querySelector(".pre-pill"), "tracked status pill");
+  assert.equal(pill.textContent, "In ApplyShortly · Queued");
+  assert.ok(shadow().querySelector(".body.prefill"));
+  assert.equal(shadow().querySelector(".h .t b").textContent, "Senior Backend Engineer");
+  assert.equal(shadow().querySelector(".h .t small").textContent, "Eton Technologies Private Limited");
+  const buttons = [...shadow().querySelectorAll(".pre-acts button")];
+  assert.deepEqual(buttons.map((b) => b.textContent), ["Check my match for this page", "Fill this page anyway", "Open in ApplyShortly"]);
+  assert.ok(buttons[0].classList.contains("primary"));
+  buttons[0].click();
+  buttons[1].click();
+  buttons[2].click();
+  assert.equal(checked, 1);
+  assert.equal(launched, 1);
+  assert.ok(sent.some((m) => m.type === "openApplications"));
   win.close();
 });

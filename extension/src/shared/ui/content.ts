@@ -75,14 +75,28 @@
   // page; it only ever confirms, and only with words that are new on the page.
   const SUBMIT_CHECK_DELAY_MS = 6000;
   let submitCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let submitCheckAppId: number | null = null;
+  let submitCheckDone = false;
+  let submitCheckLastText = "";
   function scheduleSubmitCheck(appId) {
-    if (submitCheckTimer || submittedReported || appId == null) return;
+    if (submitCheckTimer || submitCheckDone || submittedReported || appId == null) return;
+    submitCheckAppId = appId;
     submitCheckTimer = setTimeout(() => void runSubmitCheck(appId), SUBMIT_CHECK_DELAY_MS);
   }
   async function runSubmitCheck(appId) {
+    submitCheckTimer = null;
+    if (submittedReported || submitCheckDone) return;
+    const afterText = pageText();
+    submitCheckLastText = afterText;
+    const res: any = await send({ type: "submitCheck", afterText }).catch(() => null);
     if (submittedReported) return;
-    const res: any = await send({ type: "submitCheck", afterText: pageText() }).catch(() => null);
-    if (!res?.confirmed || submittedReported) return;
+    if (!res?.confirmed) {
+      // A structured answer means the background ran its one AI check; null means skipped (e.g.
+      // page hadn't changed yet), so a later DOM update can re-schedule it.
+      if (res && typeof res === "object") submitCheckDone = true;
+      return;
+    }
+    submitCheckDone = true;
     if (!state) state = { appId, ctx: null, results: [] };
     await markSubmitted(`AI read the employer's confirmation: “${String(res.evidence).slice(0, 300)}”`);
   }
@@ -501,10 +515,12 @@
       await agentControl("reply", message);
       return panel.idle();
     }
+    const ask = P.agentAsk(q, agent?.agent_engine);
     chat.lines.push({
       role: "assistant", local: true,
       text: q.choices?.length ? "Pick one of the options, or tell me which one fits." : "Tell me what to put in the form.",
-      choices: P.agentAsk(q)?.choices.filter((choice) => choice !== P.DRAFT_REPLY),
+      choices: ask?.choices ?? [],
+      actions: (ask?.actions ?? []).filter((a) => a !== P.DRAFT_REPLY),
     });
     panel.idle();
   }
@@ -602,7 +618,7 @@
     if (state) { state.postingGone = gone; state.readiness = next.status === "ready" ? next.readiness ?? null : null; state.captchaPending = next.status === "ready" && next.captchaPending === true; }
     const required = P.missingRequired(state?.results ?? [], next.readiness);
     const missingNote = next.status === "ready" && required.count ? P.readinessNote({
-      missing: [...required.local.map((r) => ({ name: r.field.label })), ...required.extra],
+      missing: [...required.local.map((r) => ({ name: r.field.label, invalid: F.isInvalid(r.field) })), ...required.extra],
     }) : "";
     // Use the page's required-field check when the planner hands back an incomplete form.
     const agentBased = next.agent_engine === "ai_led";
@@ -739,7 +755,10 @@
         r.status = r.optional ? "optional" : "unresolved";
         changed = true;
       } else if (r.status === "filled" && !answeredNow(r.field)) {
-        Object.assign(r, { status: r.optional ? "optional" : "unresolved", reason: "The form cleared this answer. Please choose a value." });
+        const invalid = F.isInvalid(r.field);
+        const why = invalid ? F.invalidReason(r.field) : "";
+        Object.assign(r, { status: r.optional && !invalid ? "optional" : "unresolved",
+          reason: why ? `The site says: “${why}”` : "Please check this answer on the form." });
         changed = true;
       } else if (r.status === "filled" && F.isInvalid(r.field)) {
         const why = F.invalidReason(r.field);
@@ -819,11 +838,12 @@
           el.getAttribute("data-highlight") === "positive" &&
           [...el.querySelectorAll("h2")].some((h) => F.cleanLabel(h.textContent) === "Success")) return true;
       return text.length <= 600 && !/\b(not|unable|failed|error|already|cannot|couldn.t)\b/i.test(text) &&
-        /\b(?:your application (?:has been |was )?(?:successfully )?(?:submitted|received)|application (?:submitted|received) successfully|thank you for applying|we (?:have )?received your application)\b/i.test(text);
+        (/^(?:job )?application (?:submitted|received)[!.]*$/i.test(text) ||
+          /\b(?:your (?:job )?application (?:has been |was )?(?:successfully )?(?:submitted|received)|(?:job )?application (?:submitted|received) successfully|thank you for applying|we (?:have )?received your (?:job )?application)\b/i.test(text));
     }).map((el) => F.cleanLabel(el.textContent ?? ""));
   }
 
-  const STRONG_RECEIPT_RE = /\b(?:your application (?:has been |was )?(?:successfully )?(?:submitted|received)|application (?:submitted|received) successfully|we (?:have )?received your application)\b/i;
+  const STRONG_RECEIPT_RE = /\b(?:your (?:job )?application (?:has been |was )?(?:successfully )?(?:submitted|received)|(?:job )?application (?:submitted|received) successfully|we (?:have )?received your (?:job )?application)\b/i;
   const hasFormInputs = () => F.collectFields(document).some((f) => ["text", "select", "radio", "dropdown", "file"].includes(f.kind));
   const newReceipts = () => receiptTexts().filter((text) => !receiptBaseline.includes(text));
   const hasReceipt = () => newReceipts().length > 0;
@@ -842,6 +862,9 @@
     if (attemptPending) {
       if (hasReceipt()) void markSubmitted("site confirmed application receipt");
       else if (reachedConfirmationPage()) void markSubmitted("confirmation page");
+      else if (!submitCheckDone && !submitCheckTimer && submitCheckAppId != null && pageText() !== submitCheckLastText) {
+        scheduleSubmitCheck(submitCheckAppId);
+      }
       return;
     }
     if (!agentActive()) return;
@@ -904,9 +927,10 @@
 
   /**
    * "Auto apply": clicks the form's own Submit button, but only when every required field is
-   * answered, there is exactly one submit button, and the user doesn't cancel the countdown.
+   * answered, there is exactly one submit button, and (unless skipped for an explicit Submit click)
+   * the user doesn't cancel the countdown.
    */
-  async function autoApply(unattended = false) {
+  async function autoApply(unattended = false, { skipCountdown = false }: { skipCountdown?: boolean } = {}) {
     if (!state?.ctx || autoSubmitting || submittedReported) return;
     // A sign-in page (or account creation) is the user's to complete: the window stays for them.
     if (P.loginWall(location.pathname, [...document.querySelectorAll("input[type=password]")].some((el) => !isHidden(el)))) {
@@ -927,8 +951,10 @@
     }
     const form = button.form ?? button.closest("form");
     if (form && !(await formAccepted(form))) return;
-    if (!(await panel.countdown(AUTO_APPLY_DELAY_S))) return panel.toast("Submit cancelled. Nothing was submitted.");
-    // The user may have edited the form during the countdown.
+    if (!skipCountdown) {
+      if (!(await panel.countdown(AUTO_APPLY_DELAY_S))) return panel.toast("Submit cancelled. Nothing was submitted.");
+      // The user may have edited the form during the countdown.
+    }
     recheck();
     const currentFields = F.collectFields(document);
     const currentButton = F.findSubmitButton(document, currentFields, { includeDisabled: true });
@@ -1004,8 +1030,18 @@
   let autoShowLauncherOn = false;
   let launcherShown = false;
   let launcherDismissedUrl = "";
-  // Addresses whose form the AI check found is not a job application: no Apply button there.
-  const notApplicationUrls = new Set<string>();
+  // Form signatures (URL + form fields/submit) whose AI check found they are not job applications.
+  // Keyed per form rather than URL alone so an Apply modal opened on the same URL still shows.
+  const notApplicationForms = new Set<string>();
+  function formSignature(href: string, page: any): string {
+    const fields = (page?.fields ?? [])
+      .filter((f: any) => !f?.search)
+      .slice(0, 40)
+      .map((f: any) => `${String(f?.kind ?? "").trim().toLowerCase()}:${String(f?.label ?? "").replace(/\s+/g, " ").trim().toLowerCase()}`)
+      .sort();
+    const submit = String(page?.submitText ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    return `${href}\0${submit}\0${fields.join("|")}`;
+  }
   let detectObserver: MutationObserver | null = null;
   let detectTimer: any = null;
   // Watching the page costs a field scan per burst of changes, so it runs only for a while after a
@@ -1021,13 +1057,25 @@
     if (detectTimer) { clearTimeout(detectTimer); detectTimer = null; }
   }
 
+  /**
+   * Whether a box sits in a part of the page hidden from the user: under aria-hidden="true" or
+   * inert. Apps that keep screens the user left loaded in the background (tab bars, stacked
+   * routes) mark them this way, and their boxes must not count for the page that is showing.
+   */
+  function inHiddenScreen(el: any) {
+    for (let node = el; node; node = node.parentElement ?? node.getRootNode?.()?.host ?? null) {
+      if (node.nodeType === 1 && (node.getAttribute("aria-hidden") === "true" || node.hasAttribute("inert"))) return true;
+    }
+    return false;
+  }
+
   /** The page's form as the Apply button's rules see it, with how sure they are; null when none. */
   function pageFormSignal(): { signal: "definite" | "possible"; page: any } | null {
     try {
-      const all = F.collectFields(document);
+      const all = F.collectFields(document).filter((f: any) => !inHiddenScreen(f.el));
       const submitBtn = F.findSubmitButton(document, all, { includeDisabled: true });
       const submitText = submitBtn ? F.cleanLabel(submitBtn.getAttribute("aria-label") || (submitBtn.tagName === "INPUT" ? submitBtn.value : submitBtn.textContent)) : "";
-      const passwordShown = [...document.querySelectorAll("input[type=password]")].some((el) => !isHidden(el));
+      const passwordShown = [...document.querySelectorAll("input[type=password]")].some((el) => !isHidden(el) && !inHiddenScreen(el));
       // Count only the boxes that belong with the submit button, when it sits in a form that holds
       // most of the page's boxes. A footer newsletter form must not hide a form built from plain divs.
       const form = submitBtn && F.applicationControl(submitBtn) ? submitBtn.closest?.("form") : null;
@@ -1080,7 +1128,9 @@
 
   /** Whether the page shows a form that may be a job application, and the AI check hasn't said otherwise. */
   function pageApplicationCheck() {
-    return !notApplicationUrls.has(location.href) && Boolean(pageFormSignal());
+    const found = pageFormSignal();
+    if (!found) return false;
+    return found.signal === "definite" || !notApplicationForms.has(formSignature(location.href, found.page));
   }
 
   /**
@@ -1089,6 +1139,7 @@
    */
   async function confirmApplicationForm(page: any) {
     const href = location.href;
+    const sig = formSignature(href, page);
     const verdict = await send({
       type: "formCheck",
       page: {
@@ -1099,7 +1150,7 @@
       },
     }).catch(() => "unclear");
     if (verdict !== "not_application" || location.href !== href) return;
-    notApplicationUrls.add(href);
+    notApplicationForms.add(sig);
     if (!launcherShown || state || agent) return;
     launcherShown = false;
     panel.formRejected();
@@ -1108,9 +1159,9 @@
   function maybeShowLauncher() {
     if (!chrome.runtime?.id) { stopAutoDetect(); return; }
     if (!autoShowLauncherOn || !allowAutoDetect || state || agent || launcherShown || launcherDismissedUrl === location.href) return;
-    if (notApplicationUrls.has(location.href)) return;
     const found = pageFormSignal();
     if (!found) return;
+    if (found.signal !== "definite" && notApplicationForms.has(formSignature(location.href, found.page))) return;
     launcherShown = true;
     stopAutoDetect();
     void panel.showLauncher();
@@ -1240,13 +1291,15 @@
         page: { title: page.title, company: page.company, location: page.location, description: page.description },
       });
       if (seq !== jobSeq) return;
-      job = { ...job, status: "ready", data };
+      const scoring = data?.llm === "available";
+      job = { ...job, status: "ready", data, busy: scoring ? { kind: "score" } : null };
       panel.jobChanged();
-      if (data?.llm === "available") await scoreJob(seq);
+      if (scoring) await scoreJob(seq);
     } catch (err: any) {
       if (seq !== jobSeq) return;
-      // A page that turned out not to describe a job (422) stays quiet unless the user asked.
-      if (err?.status === 422 && !fresh) return dropJob();
+      // A page that turned out not to describe a job (422), or an older server without job-check (404),
+      // stays quiet unless the user explicitly asked to check this page.
+      if ((err?.status === 422 || err?.status === 404) && !fresh) return dropJob();
       job = { ...job, status: "error", error: J.errorText(err) };
       panel.jobChanged();
     }

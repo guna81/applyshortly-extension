@@ -15,7 +15,7 @@ const KEY_TYPING_LIMIT = 200; // longer text is never a masked input; insertText
 const DROPDOWN_WAIT_MS = 350;
 const OPTION_SCROLL_WAIT_MS = 120;
 const MAX_OPTION_PAGES = 80;
-const ACTION_PAUSE_MS = 120;
+const ACTION_PAUSE_MS = 40;
 const WAIT_ACTION_MS = 4000; // one "wait": the planner asked for the page to finish loading
 const CAPTCHA_HANDOFF = "There's a CAPTCHA on this page. Please solve it yourself.";
 // An embedded verification widget must not prevent filling the accessible application.
@@ -159,11 +159,10 @@ export async function observeTab(driver, { screenshot = false, annotate = false,
   const frames = await driver.frames();
   const refs = new Map();
   const merged: any = { url: "", title: "", dialog: null, blockers: [], errors: [], text: "", elements: [], more_below: false };
-  const parts = [];
-  for (const [index, frame] of frames.entries()) {
+  const rawParts = await Promise.all(frames.map(async (frame, index) => {
     let obs;
     try { obs = await driver.call(frame, "observe", { isTop: frame.isTop, extended, query }); }
-    catch { if (extended) (merged.coverage ??= []).push("A frame could not be inspected."); continue; } // a frame that navigated away or forbids scripting
+    catch { return { index, frame, obs: null, failed: true }; } // a frame that navigated away or forbids scripting
     if (obs && extended && driver.accessible) {
       try {
         const ax = await driver.accessible(frame, obs.elements.map((e) => e.ref), query);
@@ -171,7 +170,12 @@ export async function observeTab(driver, { screenshot = false, annotate = false,
         if (ax.incomplete) (obs.coverage ??= []).push("Accessibility snapshot incomplete.");
       } catch { (obs.coverage ??= []).push("Accessibility snapshot unavailable."); }
     }
-    if (obs) parts.push({ index, frame, obs });
+    return { index, frame, obs, failed: false };
+  }));
+  const parts = [];
+  for (const part of rawParts) {
+    if (part.failed) { if (extended) (merged.coverage ??= []).push("A frame could not be inspected."); continue; }
+    if (part.obs) parts.push({ index: part.index, frame: part.frame, obs: part.obs });
   }
   const top = parts.find((p) => p.frame.isTop);
   if (top) {
@@ -193,13 +197,13 @@ export async function observeTab(driver, { screenshot = false, annotate = false,
     merged.errors.push(...obs.errors);
     if (obs.text) texts.push(obs.text);
     if (!merged.url) merged.url = obs.url;
+    const frameOffset = extended && obs.elements.some((e) => e.bounds) ? await driver.offset(frame, frames) : null;
     for (const el of obs.elements) {
       if (merged.elements.length >= MAX_OBSERVED) break;
       const ref = `${index}.${el.ref}`;
       refs.set(ref, { frame, local: el.ref, role: el.role, name: el.name, popup: Boolean(el.popup), inputType: el.input_type, documentId: obs.document_id, value: el.value, href: el.href, inViewport: el.in_viewport, viewportHeight: obs.viewport_height, viewportWidth: obs.viewport_width });
-      if (extended && el.bounds) {
-        const offset = await driver.offset(frame, frames);
-        el.bounds = [el.bounds[0] + offset.x, el.bounds[1] + offset.y, el.bounds[2], el.bounds[3]];
+      if (frameOffset && el.bounds) {
+        el.bounds = [el.bounds[0] + frameOffset.x, el.bounds[1] + frameOffset.y, el.bounds[2], el.bounds[3]];
       }
       merged.elements.push({ ...el, ...(extended ? { frame: String(index) } : {}), ref });
     }
@@ -294,7 +298,7 @@ async function typeInto(driver, target, frames, text, adaptive = false, modelDri
     const set = await driver.call(target.frame, "setDirect", target.local, text);
     if (!set.ok) throw new Error(set.detail);
   } else {
-    if (!modelDriven) await driver.call(target.frame, "noteShown");
+    await driver.call(target.frame, "noteShown", true, modelDriven ? target.local : null);
     const isPopup = Boolean(target.popup || target.role === "combobox" || focus.popup);
     if (isPopup && text && text.length <= KEY_TYPING_LIMIT && driver.typeKeys) {
       // Async typeaheads (e.g. Google Places) often listen to keydown/keyup rather than Input.insertText.
@@ -317,17 +321,24 @@ async function typeInto(driver, target, frames, text, adaptive = false, modelDri
       const isOpen = () => driver.call(target.frame, "pickerOpen", target.local, true, true);
       if (await isOpen()) return "picker_open";
       if (isPopup) {
-        const opened = Boolean(await waitForResult(isOpen, Boolean));
+        const opened = Boolean(await waitForResult(isOpen, Boolean, 1500));
         // Suggestions can arrive on the next observation. Blurring can discard the search.
         return opened ? "picker_open" : "search_pending";
       }
     } else {
       // A "Search…" box that is really a pick-one typeahead: the page drops text that was never
       // picked from its list, and dependent fields (State after Country) unlock only on a pick.
-      if (!adaptive) await sleep(TYPEAHEAD_WAIT_MS);
-      const pick = adaptive
-        ? await waitForResult(() => driver.call(target.frame, "typedSuggestion", target.local, text, true, true), (r) => r?.ok, 1500)
-        : await driver.call(target.frame, "typedSuggestion", target.local, text, true, true);
+      // Only wait/poll for async suggestions on popup/combobox inputs; plain textboxes check once
+      // immediately so every First Name / Email / Phone field does not burn 1.5 s polling the DOM.
+      let pick = null;
+      if (isPopup) {
+        if (!adaptive) await sleep(TYPEAHEAD_WAIT_MS);
+        pick = adaptive
+          ? await waitForResult(() => driver.call(target.frame, "typedSuggestion", target.local, text, true, true), (r) => r?.ok, 1500)
+          : await driver.call(target.frame, "typedSuggestion", target.local, text, true, true);
+      } else {
+        pick = await driver.call(target.frame, "typedSuggestion", target.local, text, true, true);
+      }
       if (pick?.ok) {
         await clickOption(driver, { ...target, local: pick.ref, selectionOption: true }, frames);
         return;
@@ -346,7 +357,7 @@ async function choose(driver, target, frames, answer, adaptive = false, modelDri
     if (!native.ok) throw new Error(native.detail);
     return { matched: native.value, committed: native.value, verified: true };
   }
-  await driver.call(target.frame, "noteShown");
+  await driver.call(target.frame, "noteShown", true, modelDriven ? target.local : null);
   await clickRef(driver, target, frames);
   if (!adaptive) await sleep(DROPDOWN_WAIT_MS);
   let match = adaptive
@@ -369,6 +380,11 @@ async function choose(driver, target, frames, answer, adaptive = false, modelDri
         ? await waitForResult(() => driver.call(target.frame, "matchOption", target.local, answer, true, ruleMatch), (r) => r?.ok || (modelDriven && r?.options?.length))
         : await driver.call(target.frame, "matchOption", target.local, answer, true, ruleMatch);
     }
+  }
+  if (!match.ok && !match.options?.length && didType && modelDriven) {
+    // A role-less list narrowed to its single match: one new item is no list, but it counts when it is exactly the answer.
+    const only = await waitForResult(() => driver.call(target.frame, "typedSuggestion", target.local, answer, true, false), (r) => r?.ok, 1500);
+    if (only?.ok) match = only;
   }
   if (!match.ok && !match.options?.length) {
     // The first try often races the menu opening: make sure it is open, then wait for options.
@@ -416,8 +432,8 @@ async function readCommitted(driver, target, wanted, widgetOnly = false, exact =
   let committed = null;
   let verified = false;
   let changed = false;
-  for (let i = 0; i < 4; i++) {
-    await sleep(i === 0 ? 150 : 250);
+  const delays = [100, 200, 250];
+  for (let i = 0; i <= delays.length; i++) {
     committed = await driver.call(target.frame, "committedValue", target.local, widgetOnly).catch(() => null);
     verified = exact ? wanted.includes(committed) : Boolean(await driver.call(target.frame, "showsChoice", committed, ...wanted));
     if (verified) break;
@@ -427,6 +443,7 @@ async function readCommitted(driver, target, wanted, widgetOnly = false, exact =
       changed = true;
       break;
     }
+    if (i < delays.length) await sleep(delays[i]);
   }
   return { committed: committed ?? "", verified, ...(changed ? { changed: true } : {}) };
 }
@@ -503,24 +520,42 @@ export async function questionChoices(driver, refs, frames, observation, questio
   }
   if (el.options?.length) return el.options;
   const target = refs.get(ref);
-  if (el.role !== "combobox" || !target) return [];
+  if (!target) return [];
+  // If the control is already expanded in the observation (e.g. a custom dropdown the agent just
+  // opened), read its visible options before clicking so we do not toggle it closed or poison noteShown.
+  if (el.expanded === true) {
+    try {
+      const already = (await driver.call(target.frame, "shownChoices", target.local)) ?? [];
+      if (already.length) {
+        await executing(driver, [target.frame], () => closePicker(driver, target));
+        return already;
+      }
+    } catch { /* fall through to opening below */ }
+  }
+  if (el.role !== "combobox") return [];
   try {
-    await driver.call(target.frame, "noteShown");
-    await clickRef(driver, target, frames);
-    // An unsuccessful search can hide every option. Clear only the input's uncommitted
-    // filter, never its selected chip/value or a search the user is editing.
-    const query = await driver.call(target.frame, 'typedText', target.local).catch(() => '');
-    const state = await driver.call(target.frame, 'freshState', target.local).catch(() => null);
-    if (String(query ?? '').trim() && state?.user_edited !== true) {
-      const focus = await driver.call(target.frame, 'focusForTyping', target.local);
-      if (focus?.ok && focus.mode === 'keys') await driver.press('Backspace');
-    }
-    await sleep(DROPDOWN_WAIT_MS);
-    return (await driver.call(target.frame, "shownChoices", target.local)) ?? [];
+    // These clicks and keys are the agent's. Outside this window the page would record them as the user's own
+    // edit, and a field left blank by the cleared search could then be neither asked about nor filled.
+    return await executing(driver, [target.frame], async () => {
+      try {
+        await driver.call(target.frame, "noteShown");
+        await clickRef(driver, target, frames);
+        // An unsuccessful search can hide every option. Clear only the input's uncommitted
+        // filter, never its selected chip/value or a search the user is editing.
+        const query = await driver.call(target.frame, 'typedText', target.local).catch(() => '');
+        const state = await driver.call(target.frame, 'freshState', target.local).catch(() => null);
+        if (String(query ?? '').trim() && state?.user_edited !== true) {
+          const focus = await driver.call(target.frame, 'focusForTyping', target.local);
+          if (focus?.ok && focus.mode === 'keys') await driver.press('Backspace');
+        }
+        await sleep(DROPDOWN_WAIT_MS);
+        return (await driver.call(target.frame, "shownChoices", target.local)) ?? [];
+      } finally {
+        await closePicker(driver, target);
+      }
+    });
   } catch {
     return [];
-  } finally {
-    await closePicker(driver, target);
   }
 }
 
@@ -529,9 +564,6 @@ export async function execute(driver, refs, frames, action, files, modelDriven =
   const target = action.ref ? refs.get(action.ref) : null;
   if (action.ref && !target) throw new Error("That element is no longer on the page.");
   switch (action.type) {
-    case "wait": // the page is still loading: give it time, touch nothing
-      await sleep(WAIT_ACTION_MS);
-      return null;
     case "switch_tab":
       if (!driver.switchTab) throw new Error("Application tab switching is unavailable.");
       await driver.switchTab(action.tab_id);
@@ -564,11 +596,16 @@ export async function execute(driver, refs, frames, action, files, modelDriven =
       if (committed === "picker_open") return { matched: text, verified: false, picker_open: true };
       if (committed === "search_pending") return { matched: text, verified: false, search_pending: true };
       if (!action.command_id || target.inputType === "password" || !text) return null;
+      const state = await driver.call(target.frame, "state", target.local).catch(() => null);
+      if (state?.invalid) return { matched: text, verified: false, error: state.error || "The site rejects this value." };
       const shown = await driver.call(target.frame, "committedValue", target.local).catch(() => null);
       if (shown == null) return null;
       const exact = String(shown) === String(text);
+      const formatted = !modelDriven && !exact && Boolean(String(shown).trim())
+        && Boolean(await driver.call(target.frame, "holdsTyped", shown, text).catch(() => false));
+      const verified = modelDriven ? exact : (exact || formatted);
       const changed = modelDriven && !exact && Boolean(String(shown).trim()) && String(shown) !== String(before ?? "");
-      return { matched: text, committed: shown, verified: exact, ...(changed ? { changed: true } : {}) };
+      return { matched: text, committed: shown, verified, ...(changed ? { changed: true } : {}) };
     }
 
     case "select": {
@@ -616,7 +653,7 @@ export async function execute(driver, refs, frames, action, files, modelDriven =
       else await driver.call(frames.find((f) => f.isTop) ?? frames[0], "scrollPage", action.direction ?? "down");
       return null;
     case "wait":
-      await sleep(Math.min(action.ms ?? 1000, 5000));
+      await sleep(Math.min(action.ms ?? WAIT_ACTION_MS, 5000));
       return null;
     case "hover": {
       const box = await driver.call(target.frame, "box", target.local);
@@ -659,13 +696,13 @@ export function withDeadline(promise, ms, label) {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
-export async function settle(driver) {
+export async function settle(driver, quietMs = 400) {
   const deadline = Date.now() + LOAD_WAIT_MS;
   while (Date.now() < deadline && !driver.dialog) {
     try {
       const frames = await driver.frames();
       const top = frames.find((f) => f.isTop);
-      if (top && (await driver.call(top, "settle", 400, 4000)) === "complete") return;
+      if (top && (await driver.call(top, "settle", quietMs, 4000)) === "complete") return;
     } catch { /* mid-navigation: try again */ }
     await sleep(250);
   }
@@ -875,13 +912,14 @@ export class Agent {
     let sessionId = null;
     let results = [];
     let extra: any = {};
-    let wantScreenshot = true;
+    let wantScreenshot = false;
     let annotateScreenshot = false;
     const stuckLooked = new Set(); // stuck fields already given the one extra look
     let focusQuery = "";
     let observationFailures = 0;
     let recoveries = 0;
     let captchaClearedFor = ""; // the document whose CAPTCHA the user cleared; another page or a new challenge starts over
+    let settleQuietMs = 400;
     try {
       await this.driver.attach();
       this.status = "running";
@@ -891,7 +929,8 @@ export class Agent {
           const input = await this.waitForUser();
           if (input.kind === "stop") break;
         }
-        await settle(this.driver);
+        if (settleQuietMs > 0) await settle(this.driver, settleQuietMs);
+        settleQuietMs = 400;
         let observed = null;
         if (!this.driver.dialog) {
           try {
@@ -938,11 +977,10 @@ export class Agent {
         // A live count from what the agent just saw, so the panel's bar moves while the agent works
         // (including before the first planning step returns).
         try {
-          const { fields, missing } = scanFields(observation);
-          const missingRefs = new Set(missing.map((m) => m.ref));
+          const { fields } = scanFields(observation);
           const next = {
             field_total: fields.length,
-            field_answered: fields.filter((f) => { const v = String(f.value ?? "").trim(); return v && v !== "false" && !missingRefs.has(f.ref); }).length,
+            field_answered: fields.filter((f) => f.answered).length,
           };
           const changed = !this.progress || this.progress.field_total !== next.field_total || this.progress.field_answered !== next.field_answered;
           this.progress = next;
@@ -954,7 +992,6 @@ export class Agent {
         const documentKey = observation.document_id ?? observation.url;
         if (!observation.blockers.includes("captcha") || captchaClearedFor !== documentKey) captchaClearedFor = "";
         if (observation.blockers.includes("captcha") && !captchaClearedFor && !hasApplicationFields(observation)) {
-          this.say("There's a CAPTCHA on this page. Solve it yourself; I haven't touched it.");
           this.last = { agent_engine: this.last?.agent_engine, question: { kind: "blocker", text: CAPTCHA_HANDOFF }, filled: this.last?.filled, unresolved: this.last?.unresolved };
           this.status = "waiting";
           this.emit();
@@ -1106,7 +1143,8 @@ export class Agent {
           }
         }
         if (res.message && res.status !== "ready_for_review" && !echoes(res.message, res.question?.text)) this.say(res.message);
-        for (const [index, action] of (res.actions ?? []).entries()) {
+        const plannedActions = res.actions ?? [];
+        for (const [index, action] of plannedActions.entries()) {
           if (this.stopped || this.paused || controlRevision !== this.controlRevision) break;
           try {
             if (!action.command_id || action.observation_id !== observation.observation_id) throw new Error("Stale browser command; fresh observation required.");
@@ -1139,14 +1177,19 @@ export class Agent {
               effect: shown?.picker_open ? "Typed into field and opened its suggestions list; pick an option on the next step."
                 : shown?.search_pending ? "Typed into popup field without blurring; check the next observation for suggestions."
                 : "Input dispatched; verify committed result in next observation.",
-              ...(shown ? { result: boundedResult(shown) } : {}), ...(failed ? { detail: "The page did not show the requested value." } : {}) });
+              ...(shown ? { result: boundedResult(shown) } : {}), ...(failed ? { detail: shown?.error || "The page did not show the requested value." } : {}) });
             if (failed || pausePicker) break; // later actions assume this one stuck, or would blur the open picker
           } catch (error: any) {
             results.push({ index, command_id: action.command_id, ok: false, detail: String(error?.message).slice(0, 290) });
             break; // later actions assume this one succeeded; re-observe before continuing
           }
-          await sleep(ACTION_PAUSE_MS);
+          if (index < plannedActions.length - 1) await sleep(ACTION_PAUSE_MS);
         }
+        const simpleWritesOnly = plannedActions.length > 0
+          && plannedActions.every((a) => a.type === "type" || a.type === "check")
+          && results.length === plannedActions.length
+          && results.every((r) => r.ok && !r.result?.picker_open && !r.result?.search_pending);
+        settleQuietMs = simpleWritesOnly ? 100 : 400;
         const looks = (res.actions ?? []).length
           ? res.actions.every((a) => ["review", "options", "observe", "read_page", "wait"].includes(a.type))
           : Boolean(res.want_screenshot);
@@ -1198,11 +1241,58 @@ export class Agent {
           break;
         }
         if (res.status === "ask_user") {
+          let askObs = observation;
+          let askRefs = refs;
+          let askFrames = frames;
+          if (plannedActions.length > 0) {
+            const actionsClean = results.length === plannedActions.length
+              && results.every((r) => r.ok && !r.result?.picker_open && !r.result?.search_pending);
+            let deferAsk = !actionsClean;
+            if (!deferAsk && res.question?.kind === "question") {
+              if (settleQuietMs > 0) await settle(this.driver, settleQuietMs);
+              settleQuietMs = 0; // already settled; avoid double-settling after reply/skip
+              try {
+                const after = await withDeadline(observeTab(this.driver, {
+                  screenshot: false, annotate: false, extended: true, query: focusQuery,
+                }), STEP_DEADLINE_MS, "reading the page");
+                const beforeFields = new Set(scanFields(observation).fields.map((f) => `${f.role}|${f.name}|${f.group ?? ""}`));
+                const afterScan = scanFields(after.observation);
+                const newFieldAppeared = afterScan.fields.some((f) => !f.answered && !beforeFields.has(`${f.role}|${f.name}|${f.group ?? ""}`));
+                const sameDoc = (after.observation.document_id ?? after.observation.url) === (observation.document_id ?? observation.url);
+                const qRef = String(res.question.ref ?? "").replace(/^g\d+:/, "");
+                const beforeTarget = qRef ? observation.elements.find((e) => e.ref === qRef) : null;
+                const afterTarget = qRef ? after.observation.elements.find((e) => e.ref === qRef) : null;
+                const qStillValid = !qRef || Boolean(afterTarget && !afterTarget.disabled && (!beforeTarget || afterTarget.name === beforeTarget.name));
+                if (!sameDoc || newFieldAppeared || !qStillValid) {
+                  deferAsk = true;
+                } else {
+                  askObs = after.observation;
+                  askRefs = after.refs;
+                  askFrames = after.frames;
+                  this.progress = {
+                    field_total: afterScan.fields.length,
+                    field_answered: afterScan.fields.filter((f) => f.answered).length,
+                  };
+                }
+              } catch {
+                deferAsk = true;
+              }
+            }
+            if (deferAsk) {
+              this.last = { ...this.last, question: null };
+              extra = { ask_deferred: true };
+              wantScreenshot = true;
+              this.emit();
+              continue;
+            }
+          }
           if (res.question?.kind === "question") {
             // A picker the page reports as a textbox is still a dropdown: its choices become the
             // card's buttons, not "type your answer / draft it".
-            const view = comboView(observation);
-            const choices = await questionChoices(this.driver, refs, frames, view, res.question);
+            const view = comboView(askObs);
+            const domChoices = await questionChoices(this.driver, askRefs, askFrames, view, res.question);
+            const fallbackChoices = Array.isArray(res.question.choices) ? res.question.choices.map((c) => String(c).trim()).filter(Boolean).slice(0, 30) : [];
+            const choices = domChoices.length ? domChoices : fallbackChoices;
             const target = view.elements.find((e) => e.ref === String(res.question.ref ?? "").replace(/^g\d+:/, ""));
             const label = target && (target.group || target.name);
             const contextualLabel = label && target.section && /^(?:name|title|date|description)$/i.test(label.trim()) ? `${target.section}: ${label}` : label;
@@ -1217,8 +1307,10 @@ export class Agent {
           if (input.kind === "reply") extra = { user_reply: input.text };
           else if (input.kind === "skip") extra = { skip_question: true };
           else extra = { resumed: true };
-          wantScreenshot = true;
-          results = [];
+          const mayHaveEditedPage = input.kind !== "reply" && input.kind !== "skip";
+          wantScreenshot = mayHaveEditedPage || res.question?.kind === "blocker";
+          if (!wantScreenshot) annotateScreenshot = false;
+          settleQuietMs = mayHaveEditedPage ? 400 : 0;
         }
         this.emit();
       }

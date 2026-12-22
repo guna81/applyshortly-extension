@@ -121,25 +121,31 @@ test("the chat carries on through the form only where filling in place can't fin
   for (const answer of ["continue", "Next month", "I can join next week", "the rest is fine"]) assert.equal(P.isNavigateRequest(answer), false, answer);
 });
 
-test("the Agent based form shows only the buttons the agent chose, with no code-written note", () => {
+test("the Agent based form keeps draft model-driven and guarantees one consistent escape action", () => {
   const ask = plain(P.agentAsk({ kind: "question", text: "Summary?", actions: ["draft", "skip"] }, "ai_led"));
-  assert.deepEqual(ask, { text: "", question: { label: "Summary?" }, choices: [P.DRAFT_REPLY, P.SKIP_REPLY], draftable: true });
-  assert.deepEqual(plain(P.agentAsk({ kind: "question", text: "Notice period?", choices: ["30 days"] }, "ai_led").choices), ["30 days"]);
+  assert.deepEqual(ask, { text: "", question: { label: "Summary?", step: "Optional" }, choices: [], actions: [P.DRAFT_REPLY, P.SKIP_REPLY], draftable: true });
+  const opt = plain(P.agentAsk({ kind: "question", text: "Twitter?", optional: true }, "ai_led"));
+  assert.deepEqual(opt, { text: "", question: { label: "Twitter?", step: "Optional" }, choices: [], actions: [P.SKIP_REPLY], draftable: false });
+  const req = plain(P.agentAsk({ kind: "question", text: "Notice period?", choices: ["30 days"] }, "ai_led"));
+  assert.deepEqual(req, { text: "", question: { label: "Notice period?" }, choices: ["30 days"], actions: [P.ON_PAGE_REPLY], draftable: false });
 });
 
-test("the agent's questions become chat lines with quick replies", () => {
+test("the agent's questions become chat lines with choices separated from actions", () => {
   assert.deepEqual(plain(P.agentAsk({ kind: "question", text: "Notice period?", choices: ["30 days", "60 days"] })),
-    { text: "", question: { label: "Notice period?" }, choices: ["30 days", "60 days", P.ON_PAGE_REPLY], draftable: false });
+    { text: "", question: { label: "Notice period?" }, choices: ["30 days", "60 days"], actions: [P.ON_PAGE_REPLY], draftable: false });
   const open = P.agentAsk({ kind: "question", text: "Why do you want to work at Actowiz?" });
   assert.equal(open.question.note, undefined);
-  assert.deepEqual(plain(open.choices), [P.ON_PAGE_REPLY]);
-  assert.deepEqual(plain(P.agentAsk({ kind: "question", text: "Years of experience?" }).choices), [P.ON_PAGE_REPLY]);
-  assert.deepEqual(plain(P.agentAsk({ kind: "question", text: "Can you open the application form, or give me the direct link?" }).choices), [P.ON_PAGE_REPLY]);
+  assert.deepEqual(plain(open.choices), []);
+  assert.deepEqual(plain(open.actions), [P.ON_PAGE_REPLY]);
+  assert.deepEqual(plain(P.agentAsk({ kind: "question", text: "Years of experience?" }).actions), [P.ON_PAGE_REPLY]);
+  assert.deepEqual(plain(P.agentAsk({ kind: "question", text: "Can you open the application form, or give me the direct link?" }).actions), [P.ON_PAGE_REPLY]);
   assert.deepEqual(plain(P.agentAsk({ kind: "blocker", text: "Solve the CAPTCHA on the page." })),
     { text: "Solve the CAPTCHA on the page. Tap Continue when it's done.", choices: [P.CONTINUE_REPLY] });
-  // An optional field is offered with "leave it blank", never "I'll fill it on the page".
+  // An optional field is offered with "Leave blank", never "Fill on page".
   const optional = P.agentAsk({ kind: "question", text: "Source", optional: true, choices: ["Naukri", "LinkedIn"] });
-  assert.deepEqual(plain(optional.choices), ["Naukri", "LinkedIn", P.SKIP_REPLY]);
+  assert.deepEqual(plain(optional.choices), ["Naukri", "LinkedIn"]);
+  assert.deepEqual(plain(optional.actions), [P.SKIP_REPLY]);
+  assert.equal(optional.question.step, "Optional");
   assert.match(optional.question.note, /Optional/);
   assert.equal(P.agentAsk(null), null);
   // A conversational pause (empty click question) shows only the agent's reply, never a bare "Tap Continue" bubble.
@@ -149,21 +155,23 @@ test("the agent's questions become chat lines with quick replies", () => {
 
 test("a free-text visa or work-authorization situation question offers a grounded draft", () => {
   const ask = P.agentAsk({ kind: "question", role: "textarea", text: "Please briefly describe your current situation regarding work authorization (for example, your current location and visa status). What should I write?" });
-  assert.deepEqual(plain(ask.choices), [P.ON_PAGE_REPLY]);
+  assert.deepEqual(plain(ask.choices), []);
+  assert.deepEqual(plain(ask.actions), [P.ON_PAGE_REPLY]);
   assert.equal(P.groundedDraft("Do you require visa sponsorship?"), false);
   assert.equal(P.draftable({ kind: "text", label: "Please briefly describe your visa situation" }), false);
 });
 
 test("questions about a checkbox, upload or choice never offer a draft", () => {
   const consent = "Do you want to tick \"I agree to allow XCaliber Health to store and process my personal data\"?";
-  assert.deepEqual(plain(P.agentAsk({ kind: "question", text: consent }).choices), [P.ON_PAGE_REPLY]);
+  assert.deepEqual(plain(P.agentAsk({ kind: "question", text: consent }).actions), [P.ON_PAGE_REPLY]);
   const text = "Should we mention anything else about your background for this role?";
   for (const role of ["checkbox", "radio", "file", "combobox", "select"]) {
     const ask = P.agentAsk({ kind: "question", text, role });
-    assert.deepEqual(plain(ask.choices), [P.ON_PAGE_REPLY], role);
+    assert.deepEqual(plain(ask.choices), [], role);
+    assert.deepEqual(plain(ask.actions), [P.ON_PAGE_REPLY], role);
     assert.equal(ask.question.note, undefined, role);
   }
-  assert.deepEqual(plain(P.agentAsk({ kind: "question", text, role: "textarea" }).choices), [P.ON_PAGE_REPLY]);
+  assert.deepEqual(plain(P.agentAsk({ kind: "question", text, role: "textarea" }).actions), [P.ON_PAGE_REPLY]);
 });
 
 test("a long option list shows the likely answer first and says it can be typed", () => {
@@ -244,7 +252,8 @@ test("an unresolved custom dropdown with options read from the page offers them 
   assert.deepEqual(plain(current), { f0: "" });
 
   const optional = [{ field: { ...dropdown, required: false }, status: "optional", optional: true }];
-  assert.deepEqual(plain(P.nextPrompt(optional).choices), ["Male", "Female", P.SKIP_REPLY]);
+  assert.deepEqual(plain(P.nextPrompt(optional).choices), ["Male", "Female"]);
+  assert.deepEqual(plain(P.nextPrompt(optional).actions), [P.SKIP_REPLY]);
   // Without readable options there's nothing to offer.
   assert.deepEqual(plain(P.assistantGreeting([{ field: { ...dropdown, options: [] }, status: "unresolved" }]).choices), []);
 });
@@ -253,7 +262,8 @@ test("optional personal facts are not offered as an AI draft", () => {
   const optional = (label, el = {}) => [{ field: { kind: "text", label, el }, status: "optional", optional: true }];
   for (const [label, el] of [["Middle Name", {}], ["Date of birth", {}], ["PAN number", {}], ["Phone", { type: "tel" }], ["Contact", { type: "email" }], ["Portfolio", { type: "url" }]]) {
     const prompt = P.nextPrompt(optional(label, el));
-    assert.deepEqual(plain(prompt.choices), [P.SKIP_REPLY], label);
+    assert.deepEqual(plain(prompt.choices), [], label);
+    assert.deepEqual(plain(prompt.actions), [P.SKIP_REPLY], label);
     assert.match(prompt.text, /is optional: tell me what to put, or leave it blank\.$/, label);
     assert.equal(P.draftable(optional(label, el)[0].field), false, label);
   }
@@ -263,7 +273,8 @@ test("rule optional questions never offer a draft", () => {
   for (const label of ["Why do you want to join us?", "Tell us about a project you're proud of", "Why are you a good candidate?", "Personal statement", "Describe your capacity to lead"]) {
     const field = { kind: "text", label, el: { type: "textarea" } };
     assert.equal(P.draftable(field), true, label);
-    assert.deepEqual(plain(P.nextPrompt([{ field, status: "optional", optional: true }]).choices), [P.SKIP_REPLY], label);
+    assert.deepEqual(plain(P.nextPrompt([{ field, status: "optional", optional: true }]).choices), [], label);
+    assert.deepEqual(plain(P.nextPrompt([{ field, status: "optional", optional: true }]).actions), [P.SKIP_REPLY], label);
   }
   assert.equal(P.draftable({ kind: "select", label: "Why do you want to join us?" }), false);
   assert.equal(P.draftable(null), false);
@@ -283,7 +294,7 @@ test("a rule required question asks the user without offering a draft", () => {
 });
 
 test("a typed draft request is never written into the form as the answer", () => {
-  for (const m of ["draft it for me", "Draft it for me", "please draft one", "write it for me", "Draft", "can you draft an answer?"]) {
+  for (const m of ["draft it for me", "Draft it for me", "Draft answer", "please draft one", "write it for me", "Draft", "can you draft an answer?"]) {
     assert.equal(P.isDraftRequest(m), true, m);
     assert.equal(P.directAnswer({ field: { kind: "text" }, status: "unresolved" }, m), null, m);
   }
@@ -318,6 +329,8 @@ test("autoApplyBlockers: the agent's frame-aware readiness and a pending CAPTCHA
     "The site still needs you to complete its CAPTCHA. Do that, then submit it yourself",
   ]);
   assert.deepEqual(plain(P.autoApplyBlockers([], null, null, false)), ["No form fields found on this page"], "no readiness: unchanged");
+  assert.deepEqual(plain(P.autoApplyBlockers([], null, { total: 0, framed: 0, missing: [] }, false)), ["No form fields found on this page"], "empty step without submit still blocks");
+  assert.deepEqual(plain(P.autoApplyBlockers([], null, { total: 0, framed: 0, missing: [], hasSubmit: true }, false)), [], "read-only review step with submit button is ready");
 });
 
 test("readinessNote: names the first required fields left empty", () => {
@@ -609,13 +622,31 @@ test("applicationFormSignal shows the Apply button on any form that may be an ap
     fields: [{ kind: "text", label: "First Name" }, { kind: "text", label: "Email" }, { kind: "textarea", label: "Why us?" }],
     pathname: "/acme/jobs/1", hasSubmit: true, submitText: "Submit application",
   }), "possible", "a strict match is still checked by AI");
+  assert.equal(P.applicationFormSignal({
+    fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Name" }],
+    pathname: "/careers/1", submitText: "Sign up & apply",
+  }), "possible", "Sign up & apply still counts as applying");
+  assert.equal(P.applicationFormSignal({
+    fields: [{ kind: "text", label: "Nachricht" }, { kind: "text", label: "Standort" }],
+    pathname: "/bewerben", submitText: "Senden",
+  }), "possible", "German apply context still counts");
   for (const [page, why] of [
     [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], pathname: "/login" }, "sign-in"],
     [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], passwordShown: true }, "password box"],
     [{ fields: [{ kind: "text", label: "Full name" }, { kind: "text", label: "Card number" }] }, "payment"],
     [{ fields: [{ kind: "text", label: "Keywords" }, { kind: "text", label: "Location" }], submitText: "Search" }, "search form"],
+    [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], title: "Job Alerts", submitText: "Subscribe" }, "newsletter / job-alert sign-up"],
+    [{ fields: [{ kind: "text", label: "Email" }, { kind: "text", label: "Full name" }], submitText: "Notify me" }, "notify-me sign-up"],
     [{ fields: [{ kind: "text", label: "Email" }] }, "one box"],
     [{ fields: [{ kind: "checkbox", label: "Select row" }, { kind: "checkbox", label: "Select all" }] }, "no box to type in"],
     [{ fields: [{ kind: "text", label: "Quantity" }, { kind: "select", label: "Colour" }], pathname: "/shop/shoe" }, "no sign it is for a person"],
+    [{ fields: [{ kind: "text", label: "" }, { kind: "checkbox", label: "Show Phone Data Transfer to customers" }, { kind: "checkbox", label: "Show Car Mobile Holder to customers" }], pathname: "/seller/products" }, "phone or mobile in a toggle's label is not a contact box"],
   ]) assert.equal(P.applicationFormSignal(page), null, why);
+});
+
+test("readiness counts a long required question once and reports rejected answers", () => {
+  const label = "Do you require sponsorship by an employer for your right to work in your current location?";
+  const results = [{ field: { required: true, label }, status: "unresolved" }];
+  assert.equal(P.missingRequired(results, { missing: [{ name: label }] }).count, 1);
+  assert.equal(P.readinessNote({ missing: [{ name: "Mobile", invalid: true }] }), "Fields to correct or complete: “Mobile”.");
 });

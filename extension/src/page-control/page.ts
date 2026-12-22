@@ -13,13 +13,22 @@
     return matches.length === 1 ? matches[0] : null;
   };
 
-  const userEdited = new WeakSet();
-  let executing = false;
-  const trackEdit = (event) => {
-    if (!executing && event.isTrusted && event.target?.nodeType === 1) userEdited.add(event.target);
-  };
-  document.addEventListener("input", trackEdit, true);
-  document.addEventListener("change", trackEdit, true);
+  // Kept on the document, not in this copy of the script: the driver loads the script again whenever any frame navigates
+  // (a CAPTCHA widget, say). A copy with its own state took the agent's typing for the user's edit, and forgot real edits.
+  const tracking = (globalThis.__applyshortlyTracking ??= (() => {
+    const state = { userEdited: new WeakSet(), executing: false, passedPanels: new Map() };
+    // A person's typing always sends "input". A text box's "change" can come much later, when the page moves focus off
+    // what the agent typed, so on its own it says nothing about who wrote the text.
+    const lateChange = (event) => event.type === "change" && Boolean(event.target?.matches?.(
+      'textarea, input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color])'));
+    const trackEdit = (event) => {
+      if (!state.executing && !lateChange(event) && event.isTrusted && event.target?.nodeType === 1) state.userEdited.add(event.target);
+    };
+    document.addEventListener("input", trackEdit, true);
+    document.addEventListener("change", trackEdit, true);
+    return state;
+  })());
+  const { userEdited, passedPanels } = tracking;
   const REF = "data-applyshortly-ref";
   const PANEL_TAG = "JOBHUNT-AUTOFILL-PANEL";
   // Visible challenges only (same list as the platform's services/apply/blockers.py).
@@ -211,27 +220,8 @@
   const ATTACHED_FILE = /^[^\\/\n]{1,200}\.(?:pdf|docx?|rtf|txt|odt|pages)$/i;
   const REMOVE_FILE = /^(?:remove|delete|clear)\b/i;
 
-  // Some ATSs keep an empty replacement input after an upload (including after a
-  // reload). Only use attachment evidence inside this input's own upload area.
-  function uploadedFileName(input) {
-    if (input.files?.length) return input.files[0].name;
-    for (let area = input.parentElement, depth = 0; area && depth < 5; area = area.parentElement, depth++) {
-      if (area.matches('form, body, html') || area.querySelectorAll('input[type=file]').length !== 1 ||
-          area.querySelector('input:not([type=file]):not([type=hidden]), textarea, select')) break;
-      const replacement = [...area.querySelectorAll('button, [role="button"], label, a')]
-        .some((node) => isVisible(node, false) && /^(?:replace\s+file|remove\b|delete\b|clear\b)/i.test(clean(node.textContent || node.getAttribute('aria-label') || '')));
-      if (!replacement) continue;
-      // A node's own text: the file name can sit beside a child icon or remove button (Zoho Recruit's attachment list).
-      const ownText = (node) => clean(node.children.length
-        ? [...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent).join(' ')
-        : node.textContent);
-      const names = [...area.querySelectorAll('span, a, p, div')]
-        .filter((node) => isVisible(node, false))
-        .map(ownText).filter((name) => ATTACHED_FILE.test(name));
-      if (new Set(names).size === 1) return names[0];
-    }
-    return '';
-  }
+  // Some ATSs keep an empty replacement input after an upload; delegate to dom.ts so agent and panel agree.
+  const uploadedFileName = (input) => F.uploadedFileName(input);
 
   /**
    * An upload whose input the site took away once the file was attached: Greenhouse replaces
@@ -526,7 +516,6 @@
 
   // While an action runs the panel stays visible but lets the pointer through, so a click on a
   // control under it lands on the page and the panel does not flash on every action.
-  const passedPanels = new Map();
   function passThrough(on) {
     if (on) {
       for (const panel of document.querySelectorAll("jobhunt-autofill-panel")) {
@@ -592,7 +581,7 @@
       // Only a checkable control has a checked state; a combobox or button reporting checked:false reads as an unanswered choice.
       ...(["radio", "checkbox"].includes(role) ? { checked: el.checked ?? (el.getAttribute("aria-checked") === "true") } : {}),
       required: Boolean(el.required) || el.getAttribute("aria-required") === "true",
-      invalid: el.getAttribute("aria-invalid") === "true",
+      ...invalidInfo({ el, kind: el.matches('input:not([type="radio"], [type="checkbox"]), textarea') ? "text" : undefined }),
       submit_like: el.type === "submit" || FINAL.test(name || ""),
     });
   }
@@ -897,8 +886,12 @@
   /** Options showing for an open dropdown or typeahead (in its listbox, else anywhere visible). */
   // What the page showed just before a dropdown was opened (noteShown), for lists without roles.
   let shownBefore = null;
-  function noteShown(checkLayout = true) {
+  let shownFor = null; // the field it was taken for, until a pick settles it
+  function noteShown(checkLayout = true, ref = null) {
+    // Suggestions that typing left open belong to the pick that follows: a new snapshot would count them as old page text.
+    if (ref && ref === shownFor && visibleOptions(ref, checkLayout).length) return true;
     shownBefore = F.shownTexts(document, checkLayout);
+    shownFor = ref;
     return true;
   }
 
@@ -932,7 +925,7 @@
     if (!found.length && shownBefore) found = F.appearedOptions(shownBefore, doc, checkLayout).map((o) => o.el);
     return found
       .slice(0, limit)
-      .map((o) => ({ ref: refOf(o), text: clip(optionText(o), 200) }));
+      .map((o) => ({ ref: refOf(o), text: clip(optionText(o), 200), shown: clip(clean(o.textContent), 200) }));
   }
 
   /** The answers an open dropdown offers, for the panel to show as choices. */
@@ -944,7 +937,10 @@
   function matchOption(ref, answer, checkLayout = true, ruleMatch = false) {
     // The whole list, not the first hundred: a country picker has 244 entries and India is past 100.
     const options = visibleOptions(ref, checkLayout, Infinity);
-    const chosen = ruleMatch ? F.chooseOption(options, answer) : exactOption(options, answer);
+    // An option's accessible name can say more than it shows ("Add skill : Python" for "Python"): either one names it.
+    const chosen = ruleMatch ? F.chooseOption(options, answer)
+      : exactOption(options, answer) ?? exactOption(options.map((o) => ({ ref: o.ref, text: o.shown })), answer);
+    if (chosen) shownFor = null;
     return chosen ? { ok: true, ref: chosen.ref, text: chosen.text } : { ok: false, options: options.map((o) => o.text).slice(0, 15) };
   }
 
@@ -983,9 +979,10 @@
         if (shownBefore.has(leaf)) continue;
         let item = leaf;
         while (item.parentElement && item.parentElement !== document.body && item.parentElement.childElementCount === 1) item = item.parentElement;
-        if (!items.includes(item)) items.push(item);
+        if (!items.some((known) => known.item === item)) items.push({ item, leaf });
       }
-      options = items.map((item) => ({ ref: refOf(item), text: clip(clean(item.textContent), 200) }));
+      // A single match climbs to the box around it, whose middle can be empty space: the model's pick clicks the text itself.
+      options = items.map(({ item, leaf }) => ({ ref: refOf(ruleMatch ? item : leaf), text: clip(clean(item.textContent), 200) }));
     }
     const chosen = ruleMatch ? F.chooseOption(options, answer) : exactOption(options, answer);
     return chosen ? { ok: true, ref: chosen.ref, text: chosen.text } : { ok: false };
@@ -1061,7 +1058,10 @@
     const input = el.matches("input[type=file]") ? el : el.querySelector?.("input[type=file]");
     if (input) {
       F.attachFile(input, file);
-      return { ok: Boolean(input.files?.length), value: name };
+      if (!uploadedFileName(input)) {
+        await new Promise((resolve) => win.setTimeout(resolve, 100));
+      }
+      return { ok: Boolean(uploadedFileName(input)), value: name };
     }
     const dt = new win.DataTransfer();
     dt.items.add(file);
@@ -1108,10 +1108,10 @@
     for (const attr of ["aria-pressed", "aria-checked", "aria-selected"]) {
       if (el.hasAttribute(attr) && !el.matches("input, select, textarea")) return { checked: el.getAttribute(attr) === "true" };
     }
-    if (el.matches("input[type=file]")) return { value: el.files?.[0]?.name ?? "" };
+    if (el.matches("input[type=file]")) return { value: uploadedFileName(el) };
     if (el.tagName === "SELECT") return { value: clean(el.options[el.selectedIndex]?.text) };
     if (el.isContentEditable) return { value: clean(el.textContent) };
-    return { value: el.value ?? clean(el.textContent), invalid: el.getAttribute("aria-invalid") === "true" };
+    return { value: el.value ?? clean(el.textContent), ...invalidInfo({ el, kind: "text" }) };
   }
 
   /**
@@ -1134,7 +1134,7 @@
     if (!field) return widgetOnly ? shownChoice(el) : rich ? clean(el.textContent) : el.value ?? el.getAttribute("aria-valuetext") ?? (shownChoice(el) || null);
     if (field.kind === "select") return field.phoneFor ? F.countryText(field) : F.isEmpty(field) ? "" : clean(el.options[el.selectedIndex]?.text);
     if (field.kind === "dropdown") return clip(field.phoneFor ? F.countryText(field) : F.dropdownValue(field, { widgetOnly }), 2000);
-    if (field.kind === "text" && el.matches?.('input[role="combobox"]')) {
+    if (field.kind === "text" && el.matches?.("input")) {
       const picked = F.widgetPick(el);
       return widgetOnly ? picked : el.value || picked;
     }
@@ -1256,7 +1256,7 @@
       return Number.isInteger(n) && n > 0 && n < 1_000_000 ? n : 0;
     },
     snapshotState,
-    executionState: (value) => { executing = value; passThrough(value); },
+    executionState: (value) => { tracking.executing = value; passThrough(value); },
     freshState: (ref) => {
       const el = find(ref);
       return { document_id: globalThis.__applyshortlyDocumentId, user_edited: Boolean(el && userEdited.has(el)), present: Boolean(el), value: el?.value ? el.value : (el && committedValue(ref)) || (el?.getAttribute("aria-valuetext") ?? el?.value ?? null) };

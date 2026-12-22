@@ -1,6 +1,6 @@
 # Chrome Web Store release
 
-Build and release from this repository. Current package version: 0.4.6.
+Build and release from this repository. Current package version: 0.4.7.
 
 Public listing: <https://chromewebstore.google.com/detail/apply-shortly-form-agent/pdeffhelbeobnpcbjdegddcfimglmedd>
 (item ID `pdeffhelbeobnpcbjdegddcfimglmedd`). Upload new
@@ -13,17 +13,18 @@ npm run build -- --platform-url https://applyshortly.com
 npm run build:source -- --platform-url https://applyshortly.com
 ```
 
-Upload `dist/applyshortly-extension-0.4.6.zip`; the source archive is for contributors.
+Upload `dist/applyshortly-extension-0.4.7.zip`; the source archive is for contributors.
 The build includes only allowlisted runtime assets and the selected public origin. No local
 credentials, provider keys, user data or platform code belongs in either archive.
 
 Before release, run the private platform's Chromium fixtures with `EXTENSION_REPO` pointing
 to this checkout. Its `scripts/ci.sh backend` validates integration and contract compatibility
 against disposable data. Unit checks alone do not validate browser integration or live ATS support.
-Before every production release (merging to `main`, deploying, or publishing to the store), also
-run the platform's form-agent testbed (`tools/form-agent-testbed/`) in `auto` mode on **both**
-surfaces (this extension and the platform's in-app browser-runner) and confirm 0 safety failures
-and no regressions. Run `rules_led` or `ai_led` alone only to troubleshoot which engine part fails.
+Before merging/pushing `applyshortly-extension` to `main` or publishing to the store, also run the
+platform's form-agent testbed (`tools/form-agent-testbed/`) in `auto` mode on the **`extension`**
+surface (`--surface extension`) and confirm 0 safety failures and no regressions. (Run
+`--surface in_app` only when also pushing/deploying platform production; run `rules_led` or
+`ai_led` alone only to troubleshoot which engine part fails.)
 Coordinate backend/API changes and refresh the platform's integration lock after validation.
 
 ## Fictional screenshots

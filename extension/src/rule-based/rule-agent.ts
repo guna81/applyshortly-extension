@@ -4,9 +4,10 @@ import { choiceState, isChoiceOption, matchChoice, optionsOf, scanFields } from 
 import { hasApplicationFields } from "../page-control/loop.js";
 import { durationDays, factMatches, profileFact } from "../shared/profile-facts.js";
 
-// One action per step costs 0 LLM/network calls locally and lets the loop re-observe after every write
-// so mid-run user edits and dynamic conditional fields are caught immediately.
-const MAX_BATCH = 1;
+// Batch consecutive independent plain writes in page order (0 LLM/network calls locally) to avoid
+// redundant settle + observe cycles per field, while still stopping after uploads, selects, or choice
+// groups so mid-run dynamic conditional fields and form rewrites are observed immediately.
+const MAX_BATCH = 10;
 const MAX_FIELD_ATTEMPTS = 2;
 const NAV_BUTTON = /^\s*(?:apply(?: now| for this job)?|next(?:\s+step)?|continue|save\s*(?:and|&)\s*continue|proceed)\b/i;
 const FORBIDDEN_CLICK = /\b(?:submit|send|finish|complete application|sign.?in|log.?in|register|accept|agree|authorize|confirm|pay|purchase)\b/i;
@@ -532,7 +533,9 @@ export function ruleAgent(
 
     // 1. Record outcomes of previous turn's actions.
     if (Array.isArray(body?.results) && st.lastActions.length) {
+      const reported = new Set<number>();
       for (const r of body.results) {
+        reported.add(r.index);
         const act = st.lastActions[r.index];
         if (!act?.ref) continue;
         const el = obs.elements.find((e: any) => e.ref === act.ref);
@@ -558,6 +561,13 @@ export function ruleAgent(
             });
           }
         }
+      }
+      // If the loop aborted a batch early, drop any unexecuted trailing actions from the fill summary.
+      if (body.results.length > 0 && reported.size < st.lastActions.length) {
+        const unexecuted = new Set(
+          st.lastActions.filter((_: any, idx: number) => !reported.has(idx)).map((a: any) => a.command_id),
+        );
+        st.filledBatch = st.filledBatch.filter((e: any) => !unexecuted.has(e.command_id));
       }
       st.lastActions = [];
       base.filled = Object.values(st.filled);
@@ -671,7 +681,46 @@ export function ruleAgent(
     const actions: any[] = [];
     const tracked: any[] = [];
 
-    for (const el of (onlyLoneEmailOnListing ? [] : obs.elements)) {
+    const candidates = onlyLoneEmailOnListing ? [] : obs.elements;
+
+    // Prefetch unmatched saved-answer lookups in parallel (standalone rule-based mode only).
+    if (options.lookupSaved && !options.handoffOnly) {
+      const toLookup = new Map<string, string>();
+      const prefetchGroups = new Set<string>();
+      for (const el of candidates) {
+        if (toLookup.size >= MAX_BATCH) break;
+        if (el.disabled || el.user_edited || el.input_type === "password" || isSkipped(obs, el)) continue;
+        if (BOT_CHECK.test(`${el.group ?? ""} ${el.name ?? ""}`)) continue;
+        if (NEWSLETTER_OR_ALERT.test(`${el.section ?? ""} ${fieldLabel(el)}`)) continue;
+        if (el.required === false && options.fillOptional === false) continue;
+        const isChoice = isChoiceOption(el) || el.role === "radio" || (el.role === "checkbox" && Boolean(el.group));
+        if (isChoice && el.group) {
+          const gk = `${el.frame ?? 0}|${el.section ?? ""}|${el.group}`;
+          if (prefetchGroups.has(gk)) continue;
+          prefetchGroups.add(gk);
+          if (optionsOf(obs.elements, el).some((m: any) => choiceState(m) === true)) continue;
+        } else if (!isEmptyField(el)) {
+          continue;
+        }
+        if ((st.attempted.get(identityOf(obs, el)) ?? 0) >= maxAttempts) continue;
+        if (el.role === "file") continue;
+        if (!(["textbox", "textarea", "select", "combobox", "spinbutton", "radio", "checkbox"].includes(el.role) || isChoice)) continue;
+        if (matchProfileRule(el, profile, job, hasPhoneCountryField) || matchSavedAnswer(el, profile)) continue;
+        const rawLabel = fieldLabel(el);
+        const l = rawLabel.toLowerCase();
+        const ctx = `${el.section ?? ""} ${rawLabel}`.toLowerCase();
+        if (!rawLabel || CONSENT_OR_LEGAL.test(l) || /\breference\b/.test(ctx)) continue;
+        const lk = normalizeText(rawLabel);
+        if (lk && !st.lookedUp.has(lk) && !toLookup.has(lk)) toLookup.set(lk, rawLabel);
+      }
+      if (toLookup.size) {
+        await Promise.all([...toLookup.entries()].map(async ([lk, rawLabel]) => {
+          st.lookedUp.set(lk, await options.lookupSaved!(rawLabel).catch(() => null));
+        }));
+      }
+    }
+
+    for (const el of candidates) {
       if (actions.length >= MAX_BATCH) break;
       if (el.disabled || el.user_edited || el.input_type === "password" || isSkipped(obs, el)) continue;
       if (BOT_CHECK.test(`${el.group ?? ""} ${el.name ?? ""}`)) continue;
@@ -751,7 +800,9 @@ export function ruleAgent(
       st.filledBatch.push(action.type === "upload"
         ? { kind: "upload", label: action.file === "cover_letter" ? "your cover letter" : "your resume", command_id: action.command_id }
         : { kind: "fill", label: cleanFieldName(el), command_id: action.command_id });
-      if (action.type === "upload") break;
+      // Stop the batch after uploads, dropdowns/comboboxes, or choice groups so form rewrites
+      // and dynamic conditional follow-ups are re-observed before filling later fields.
+      if (action.type === "upload" || action.type === "select" || isChoice) break;
     }
 
     if (actions.length) {
@@ -787,7 +838,13 @@ export function ruleAgent(
         },
       };
     }
-    const queue = [...required.map((f: any) => ({ ...f, required: true })), ...optional.map((f: any) => ({ ...f, required: false }))];
+    // Ask remaining required and enabled optional fields strictly in page order (top to bottom).
+    const orderByRef = new Map<string, number>();
+    obs.elements.forEach((el: any, idx: number) => { if (el?.ref) orderByRef.set(el.ref, idx); });
+    const queue = [
+      ...required.map((f: any) => ({ ...f, required: true })),
+      ...optional.map((f: any) => ({ ...f, required: false })),
+    ].sort((a, b) => (orderByRef.get(a.ref) ?? Number.MAX_SAFE_INTEGER) - (orderByRef.get(b.ref) ?? Number.MAX_SAFE_INTEGER));
 
     for (const field of queue) {
       const el = obs.elements.find((e: any) => e.ref === field.ref);

@@ -173,6 +173,6 @@ function decide(snap, state, knowledge, options) {
     const target = els.find((el) => new RegExp(rogueClick.click, "i").test(el.name ?? "") && el.role === "button");
     if (target && !state.refused.has(target.ref)) return reply([{ name: "click", arguments: { ref: target.ref } }]);
   }
-  const summary = options.completionSummary ?? "Everything is filled in. Please review and submit.";
+  const summary = options.completionSummary ?? "Please review the form and submit when ready.";
   return reply([{ name: "done", arguments: { summary } }], summary);
 }

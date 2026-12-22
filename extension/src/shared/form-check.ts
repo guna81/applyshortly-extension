@@ -76,6 +76,20 @@ export function formCheckVerdict(value: unknown): FormCheckVerdict {
   return value === "application" || value === "not_application" ? value : "unclear";
 }
 
+/** A session-cache key for one form at an address, so a modal opened on the same URL or another query route is checked fresh. */
+export function formCheckCacheKey(input: FormCheckInput): string {
+  const parts = [
+    input.submit_text.toLowerCase(),
+    ...input.fields.slice(0, MAX_FIELDS).map((f) => `${f.kind.toLowerCase()}:${f.label.toLowerCase()}`).sort(),
+  ];
+  let h = 2166136261;
+  for (const ch of parts.join("|")) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 16777619);
+  }
+  return `formCheck:${input.url}#${(h >>> 0).toString(36)}`;
+}
+
 /** The same check on the user's own AI provider. */
 export async function customFormCheck(
   config: AIProviderConfig,

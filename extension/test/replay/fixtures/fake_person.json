@@ -4,6 +4,7 @@
   "email": "alex.testperson@example.test",
   "phone": "+1 555 010 0199",
   "location": "Austin, Texas, United States",
+  "street_address": "1 Test Street",
   "gender": null,
   "date_of_birth": null,
   "links": [

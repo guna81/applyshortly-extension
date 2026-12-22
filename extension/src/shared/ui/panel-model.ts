@@ -80,7 +80,7 @@
   function missingRequired(results: any[], readiness: any = null) {
     const local = results.filter((r) => r.status === "unresolved");
     const extra = (readiness?.missing ?? []).filter((m: any) => m.framed ||
-      results.filter((r) => r.field?.required && r.field.label === m.name).length !== 1);
+      results.filter((r) => r.field?.label === m.name && (r.field.required || m.invalid)).length !== 1);
     return { local, extra, count: local.length + extra.length };
   }
 
@@ -89,7 +89,7 @@
    * has to be answered on the page, and a tracked application must not already be sent or
    * waiting for verification (retrying one could submit twice).
    * @param {any[]} results @param {any} app
-   * @param {{ total?: number, framed?: number, missing?: {name: string, framed?: boolean}[] } | null} [readiness]
+   * @param {{ total?: number, framed?: number, missing?: {name: string, framed?: boolean}[], hasSubmit?: boolean } | null} [readiness]
    * @param {boolean} [captchaPending]
    */
   function autoApplyBlockers(results: any[], app: any, readiness: any = null, captchaPending = false) {
@@ -99,7 +99,7 @@
     } else if (app?.status && !OPEN_STATUSES.includes(app.status)) {
       blockers.push(`This application is already ${String(app.status).replace(/_/g, " ")}`);
     }
-    if (!results.length && !(readiness?.total > 0)) blockers.push("No form fields found on this page");
+    if (!results.length && !(readiness?.total > 0) && !readiness?.hasSubmit) blockers.push("No form fields found on this page");
     const { local: unresolved, extra } = missingRequired(results, readiness);
     const topMissing = unresolved.length + extra.filter((m: any) => !m.framed).length;
     if (topMissing) blockers.push(`${plural(topMissing, "required field")} still ${topMissing === 1 ? "needs" : "need"} you`);
@@ -118,7 +118,7 @@
     if (!missing.length) return "";
     const names = missing.slice(0, 3).map((m: any) => `“${m.name}”`).join(", ");
     const more = missing.length > 3 ? ` and ${missing.length - 3} more` : "";
-    return `Still empty and required: ${names}${more}.`;
+    return `${missing.some((m: any) => m.invalid) ? "Fields to correct or complete" : "Still empty and required"}: ${names}${more}.`;
   }
 
   // The same sign-in paths the form agent treats as a login wall (page-control/page.js).
@@ -262,7 +262,7 @@
    * "possible" for any other form that may be an application, null for none. A possible form has
    * at least two real fields, one a box to type or choose in, and a sign it is for a person: a
    * name, email or phone box, a job question, an upload, or a job word in the address, title,
-   * heading or button. Sign-in, account, payment and search or filter forms never count.
+   * heading or button. Sign-in, account, payment, sign-up and search or filter forms never count.
    */
   function applicationFormSignal(page: any = {}): "definite" | "possible" | null {
     const { fields = [], frames = [], pathname = "", title = "", passwordShown = false, submitText = "", pageHeading = "" } = page ?? {};
@@ -274,15 +274,18 @@
     if (fields.some((f: any) => PAYMENT_FIELD.test(String(f?.label ?? "")))) return null;
     const submit = String(submitText ?? "");
     if (FILTER_SUBMIT.test(submit)) return null;
+    if (SIGNUP_SUBMIT.test(submit) && !APPLY_WORD.test(submit)) return null;
     const real = realFields(fields);
     if (real.some((f: any) => isUploadField(f) && RESUME_FIELD.test(String(f?.label ?? "")))) return "definite";
     if (real.length < 2 || !real.some(isEntry)) return null;
-    if (looksLikeApplicationForm(page)) return "possible";
     const labels = real.map((f: any) => String(f?.label ?? ""));
+    // A name, email or phone word counts only on a box to type or choose in: a toggle such as
+    // "Show Phone Data Transfer to customers" is not a contact question.
     const sign =
-      labels.some((l) => JOB_FIELD.test(l) || CONTACT_FIELD.test(l)) ||
+      labels.some((l) => JOB_FIELD.test(l)) ||
+      real.some((f: any) => isEntry(f) && CONTACT_FIELD.test(String(f?.label ?? ""))) ||
       real.some(isUploadField) ||
-      APPLY_WORD.test(submit) ||
+      APPLY_CONTEXT.test(`${contextText} ${submit}`) ||
       JOB_CONTEXT.test(`${contextText} ${submit}`);
     return sign ? "possible" : null;
   }
@@ -357,19 +360,19 @@
   const canAssist = (r: any) => ASSISTABLE.includes(r.field.kind);
   // Quick replies the panel answers itself (no assistant call): an optional question, and the
   // steps only the user can do (a consent checkbox, an upload).
-  const DRAFT_REPLY = "Draft it for me";
-  const SKIP_REPLY = "Leave it blank";
+  const DRAFT_REPLY = "Draft answer";
+  const SKIP_REPLY = "Leave blank";
   const AGREE_REPLY = "I agree, tick it";
   const SHOW_REPLY = "Show me";
   const DONE_REPLY = "I've done it";
   const LOCAL_REPLIES = [DRAFT_REPLY, SKIP_REPLY, AGREE_REPLY, SHOW_REPLY, DONE_REPLY];
-  const DRAFT_ASK = /^(?:(?:please|can you|could you|pls)\s+)?(?:draft|write)(?:\s+(?:it|one|this|that|something|an? answer|the answer|an? draft))?(?:\s+for me)?(?:\s+please)?[\s.!?]*$/i;
-  /** "Draft it for me", tapped or typed in the user's own words ("draft one", "write it for me"). */
+  const DRAFT_ASK = /^(?:(?:please|can you|could you|pls)\s+)?(?:draft|write)(?:\s+(?:it|one|this|that|something|(?:an?\s+)?answer|the answer|(?:an?\s+)?draft))?(?:\s+for me)?(?:\s+please)?[\s.!?]*$/i;
+  /** "Draft answer", tapped or typed in the user's own words ("draft one", "write it for me"). */
   const isDraftRequest = (message: any) => DRAFT_ASK.test(String(message ?? "").trim());
 
   // The chat is the one agent: it fills what the profile covers, and when the page needs clicking
   // through (an Apply pop-up, Next steps, a form in a frame) it carries on driving the tab itself.
-  const ON_PAGE_REPLY = "I'll fill it on the page";
+  const ON_PAGE_REPLY = "Fill on page";
   const CONTINUE_REPLY = "Continue";
   // "do the rest", "go to the next page", "continue the form": the user asks it to carry on.
   const NAVIGATE_ASK = /^(?:please\s+)?(?:(?:go|move|click)(?:\s+on)?(?:\s+to)?\s+(?:the\s+)?next(?:\s+(?:page|step))?|next(?:\s+(?:page|step))|(?:do|fill|finish|complete)\s+the\s+rest(?:\s+of\s+(?:it|the form))?|continue(?:\s+(?:the|this)\s+form|\s+to\s+the\s+next\s+(?:page|step)))[\s.!]*$/i;
@@ -432,30 +435,39 @@
   /** The chat line for the agent waiting on the user: its question, or what to do on the page. */
   function agentAsk(question: any, engine: string) {
     if (!question) return null;
-    if (question.kind === "question" && engine === "ai_led") {
-      // The agent chose its buttons itself (ask_user actions); nothing is added or explained by code.
-      const named: Record<string, string> = { draft: DRAFT_REPLY, skip: SKIP_REPLY, on_page: ON_PAGE_REPLY };
-      const actions = (question.actions ?? []).map((a: string) => named[a]).filter(Boolean);
-      return { text: "", question: { label: question.text }, choices: [...(question.choices ?? []), ...actions], draftable: actions.includes(DRAFT_REPLY) };
-    }
     if (question.kind === "question") {
-      const choices = (question.choices ?? []).slice(0, MAX_CHOICES);
-      // A request to open a page, link or button is for the user to act on, never an answer to draft.
-      const draft = false;
-      // An optional field never blocks: it can be left blank (the agent moves on), not just "filled on the page".
-      if (question.optional) {
-        const note = choices.length ? "Optional: pick an answer, or leave it blank." : draft ? "Optional: type an answer, I can draft one, or leave it blank." : "Optional: type an answer, or leave it blank.";
+      const optional = Boolean(question.optional);
+      if (engine === "ai_led") {
+        // The model decides whether to offer drafting; the UI guarantees one consistent escape hatch.
+        // form-agent.ts already strips "skip" when target.required === true, so honor "skip" when optional wasn't stamped.
+        const modelActions = Array.isArray(question.actions) ? question.actions : [];
+        const isOptional = optional || modelActions.includes("skip");
+        const actions = [...(modelActions.includes("draft") ? [DRAFT_REPLY] : []), isOptional ? SKIP_REPLY : ON_PAGE_REPLY];
         return {
           text: "",
-          question: { label: question.text, note },
-          choices: [...choices, ...(draft ? [DRAFT_REPLY] : []), SKIP_REPLY],
+          question: { label: question.text, ...(isOptional ? { step: "Optional" } : {}) },
+          choices: [...(question.choices ?? [])],
+          actions,
+          draftable: actions.includes(DRAFT_REPLY),
+        };
+      }
+      const choices = (question.choices ?? []).slice(0, MAX_CHOICES);
+      const draft = false;
+      if (optional) {
+        const note = choices.length ? "Optional: pick an answer, or leave it blank." : "Optional: type an answer, or leave it blank.";
+        return {
+          text: "",
+          question: { label: question.text, step: "Optional", note },
+          choices,
+          actions: [SKIP_REPLY],
           draftable: draft,
         };
       }
       return {
         text: "",
-        question: { label: question.text, note: draft ? "Type your answer, or I can draft one." : undefined },
-        choices: [...choices, ...(draft ? [DRAFT_REPLY] : []), ON_PAGE_REPLY],
+        question: { label: question.text, note: undefined },
+        choices,
+        actions: [ON_PAGE_REPLY],
         draftable: draft,
       };
     }
@@ -603,8 +615,8 @@
     if (optional) {
       const options = (optional.field.options ?? []).map((o: any) => o.text).filter(Boolean);
       const prompt = options.length
-        ? { text: `Everything required is filled in. “${bare(optional)}” is optional: pick an answer, or leave it blank.`, choices: [...options.slice(0, MAX_CHOICES - 1), SKIP_REPLY] }
-        : { text: `Everything required is filled in. “${bare(optional)}” is optional: tell me what to put, or leave it blank.`, choices: [SKIP_REPLY] };
+        ? { text: `Everything required is filled in. “${bare(optional)}” is optional: pick an answer, or leave it blank.`, choices: options.slice(0, MAX_CHOICES), actions: [SKIP_REPLY] }
+        : { text: `Everything required is filled in. “${bare(optional)}” is optional: tell me what to put, or leave it blank.`, choices: [], actions: [SKIP_REPLY] };
       return { ...prompt, target: optional };
     }
     return null;
