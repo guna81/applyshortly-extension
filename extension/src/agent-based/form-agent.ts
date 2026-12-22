@@ -37,7 +37,15 @@ const ALIAS: Record<string, string> = { type_text: "type", select_option: "selec
 const ENDS_BATCH = new Set(["click", "press", "scroll", "switch_tab", "wait", "wait_for", "drag", "review", "options"]);
 const ALONE = new Set(["review", "options", "wait", "wait_for", "switch_tab"]);
 
-const blankState = (): any => ({ session: crypto.randomUUID(), messages: [], pending: [], carry: [], gs: newGuardState(), asked: [], answered: [], doneRefusals: 0, nudges: 0, questions: 0, tokens: 0, refusedTurns: 0, typedLinks: [], pages: {}, saved: {}, searchedAnswers: [], filled: {}, verified: {}, unverified: {}, observed: {}, pageContext: null, pageText: null, instructions: [] });
+const SEEN_MARKER = "\n\n[prompt_shown]: ";
+const unpackUserReply = (raw: unknown): { reply: string; promptShown: string } => {
+  const text = String(raw ?? "");
+  const idx = text.lastIndexOf(SEEN_MARKER);
+  if (idx < 0) return { reply: text, promptShown: "" };
+  return { reply: text.slice(0, idx), promptShown: text.slice(idx + SEEN_MARKER.length).trim() };
+};
+
+const blankState = (): any => ({ session: crypto.randomUUID(), messages: [], pending: [], carry: [], gs: newGuardState(), asked: [], answered: [], reaskedQueued: [], doneRefusals: 0, nudges: 0, questions: 0, tokens: 0, refusedTurns: 0, typedLinks: [], pages: {}, saved: {}, searchedAnswers: [], filled: {}, verified: {}, unverified: {}, observed: {}, pageContext: null, pageText: null, instructions: [] });
 const clone = (value: any) => JSON.parse(JSON.stringify(value));
 const cut = (value: any, size: number) => String(value ?? "").slice(0, size);
 const isObject = (value: any): boolean => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -187,12 +195,14 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         if (body.ask_deferred) {
           const key = questionKey(p.question);
           st.asked = st.asked.filter((k: string) => k !== key);
+          if (p.reaskQueued && p.field) st.reaskedQueued = (st.reaskedQueued ?? []).filter((id: string) => id !== p.field);
           if (st.questions > 0) st.questions -= 1;
           content = "Not asked yet: an earlier action in this turn failed or changed the page. Resolve that first and ask again if still needed.";
           isError = true;
         } else if (body.skip_question) { guards.skip(st.gs, obs, p.ref, p.question); content = "The user will fill this themselves on the page. Do not ask about it again and do not write to it."; }
         else if (body.user_reply) {
           replyUsed = true;
+          const { reply: replyValue, promptShown } = unpackUserReply(body.user_reply);
           const el = obs.elements.find((e: any) => e.ref === p.ref);
           const id = el ? guards.identity(obs, el) : (p.field ?? null);
           const group = el ? guards.groupKey(obs, el) : (p.group ?? null);
@@ -204,10 +214,13 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
             prevAnswer: id ? st.gs.answers[id] : undefined,
             prevGroupAnswer: group ? st.gs.groupAnswers[group] : undefined,
           });
-          guards.recordAnswer(st.gs, obs, p.ref, body.user_reply);
+          guards.recordAnswer(st.gs, obs, p.ref, replyValue);
           // The field's identity from when it was asked: refs can shift when the page changes before the reply arrives.
-          st.answered.push({ ref: p.ref, key: questionKey(p.question), id: p.field ?? null, group: p.group ?? null, answer: cut(body.user_reply, 1000), ...(el && rejectedValue(obs, el) ? { replacement: true } : {}) });
-          content = `The user replied: ${JSON.stringify(cut(body.user_reply, 1000))}. If this answers the pending question, use it: a reply that is one of the field's own options is an answer to select, even one like "I don't wish to answer" (and if it declines without naming an option or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). When writing a plain answer and another independent open question follows, emit the write and ask_user for the next question together in this turn unless it is a search/typeahead picker or may reveal a conditional follow-up. If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
+          st.answered.push({ ref: p.ref, key: questionKey(p.question), id: id ?? p.field ?? null, group: group ?? p.group ?? null, answer: cut(replyValue, 1000), ...(el && rejectedValue(obs, el) ? { replacement: true } : {}), ...(promptShown ? { fromQueue: true } : {}) });
+          const queueNote = promptShown
+            ? ` Note: the user gave this answer earlier to a queued prompt that showed only ${JSON.stringify(cut(promptShown, 300))}, not your full question. If your question included an instruction or requirement from the posting/page that they did not see and this answer does not already satisfy it, call ask_user once more for this field to show that requirement and ask for an updated answer instead of writing this one.`
+            : "";
+          content = `The user replied: ${JSON.stringify(cut(replyValue, 1000))}.${queueNote} If this answers the pending question, use it: a reply that is one of the field's own options is an answer to select, even one like "I don't wish to answer" (and if it declines without naming an option or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). When writing a plain answer and another independent open question follows, emit the write and ask_user for the next question together in this turn unless it is a search/typeahead picker or may reveal a conditional follow-up. If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
         } else {
           content = body.user_message ? "The user sent a conversational message, not a field answer. Respond to that message; do not record it as an answer or fill the pending field from it." : "The user pressed Continue without answering (they may have dealt with it on the page). Look at the page again.";
           // Not answered (a chat message, Continue, or a session that ended and was reopened): the question may be asked
@@ -414,7 +427,9 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         }
         if (terminal?.kind === "ask") {
           const askedField = terminal.question.ref ? ctx.obs.elements.find((e: any) => e.ref === terminal.question.ref) : null;
-          pend.push({ kind: "ask", id: terminal.id, ref: terminal.question.ref ?? null, question: terminal.question.text, field: askedField ? guards.identity(ctx.obs, askedField) : null, group: askedField ? guards.groupKey(ctx.obs, askedField) : null });
+          const askedFieldId = askedField ? guards.identity(ctx.obs, askedField) : null;
+          if (terminal.reaskQueued && askedFieldId) (st.reaskedQueued ??= []).push(askedFieldId);
+          pend.push({ kind: "ask", id: terminal.id, ref: terminal.question.ref ?? null, question: terminal.question.text, field: askedFieldId, group: askedField ? guards.groupKey(ctx.obs, askedField) : null, ...(terminal.reaskQueued ? { reaskQueued: true } : {}) });
           const q = terminal.question;
           st.asked.push(questionKey(q.text)); if (q.kind === "question") st.questions += 1;
           st.carry = results; st.pending = pend; st.refusedTurns = 0;
@@ -425,7 +440,9 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       }
       if (terminal?.kind === "ask") {
         const askedField = terminal.question.ref ? ctx.obs.elements.find((e: any) => e.ref === terminal.question.ref) : null;
-        st.carry = results; st.pending = [{ kind: "ask", id: terminal.id, ref: terminal.question.ref ?? null, question: terminal.question.text, field: askedField ? guards.identity(ctx.obs, askedField) : null, group: askedField ? guards.groupKey(ctx.obs, askedField) : null }]; st.refusedTurns = 0;
+        const askedFieldId = askedField ? guards.identity(ctx.obs, askedField) : null;
+        if (terminal.reaskQueued && askedFieldId) (st.reaskedQueued ??= []).push(askedFieldId);
+        st.carry = results; st.pending = [{ kind: "ask", id: terminal.id, ref: terminal.question.ref ?? null, question: terminal.question.text, field: askedFieldId, group: askedField ? guards.groupKey(ctx.obs, askedField) : null, ...(terminal.reaskQueued ? { reaskQueued: true } : {}) }]; st.refusedTurns = 0;
         const q = terminal.question;
         st.asked.push(questionKey(q.text)); if (q.kind === "question") st.questions += 1;
         return finish({ status: "ask_user", message: message.result.message || q.text, question: q });
@@ -505,12 +522,18 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
     const target = args.ref ? obs.elements.find((e: any) => e.ref === args.ref) : null;
     if (!target) return { error: "ask_user needs the current field ref (or one option ref for a choice group). Read the snapshot and call again with ref; otherwise answers/skips cannot bind to the field." };
     if (guards.botCheck(target) || /\b(?:not a (?:robot|bot)|captcha|human verification)\b/i.test(text)) return { error: "A human check is the user's to complete on the page; leave it and continue with the rest of the form." };
-    if (st.asked.includes(questionKey(text))) { const given = st.answered.find((a: any) => a.key === questionKey(text)); return { error: given ? `You already asked this and the user answered: ${JSON.stringify(given.answer)}. Use it.` : "You already asked this. Do not ask the same question again; leave the field or call done." }; }
+    const targetId = guards.identity(obs, target);
+    const fieldAnswers = answersFor(obs, target.ref);
+    // An answer delivered from a queued/batch prompt may have lacked an instruction the agent included: allow one re-ask.
+    const canReaskQueued = fieldAnswers.length > 0
+      && fieldAnswers.every((a: any) => a.fromQueue)
+      && !(st.reaskedQueued ?? []).includes(targetId);
+    if (!canReaskQueued && st.asked.includes(questionKey(text))) { const given = st.answered.find((a: any) => a.key === questionKey(text)); return { error: given ? `You already asked this and the user answered: ${JSON.stringify(given.answer)}. Use it.` : "You already asked this. Do not ask the same question again; leave the field or call done." }; }
     if (target && guards.isSkipped(st.gs, obs, target)) return { error: "The user said they will fill that themselves on the page: do not ask about it." };
     // An answer the page rejects is not settled: only the user can give another one. Asked for once, then the field is theirs.
     const rejected = rejectedValue(obs, target);
-    if (rejected && answersFor(obs, target.ref).some((a: any) => a.replacement)) return { error: "The page also rejects the replacement the user gave. Do not ask again: continue with the other fields, then call done with this ref in declined and name the field in the summary." };
-    if (target && !rejected && st.gs.answers[guards.identity(obs, target)] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[guards.identity(obs, target)])}. Use it. If the page does not take it, you may ask once for another answer, saying what the field needs.` };
+    if (rejected && fieldAnswers.some((a: any) => a.replacement)) return { error: "The page also rejects the replacement the user gave. Do not ask again: continue with the other fields, then call done with this ref in declined and name the field in the summary." };
+    if (target && !rejected && !canReaskQueued && st.gs.answers[targetId] !== undefined) return { error: `The user already answered this: ${JSON.stringify(st.gs.answers[targetId])}. Use it. If the page does not take it, you may ask once for another answer, saying what the field needs.` };
     const lost = lostValue(obs, target.ref);
     if (lost && !(st.putBack ?? []).includes(guards.identity(obs, target))) {
       (st.putBack ??= []).push(guards.identity(obs, target)); // said once per field: if it is lost again, the user may be asked
@@ -528,7 +551,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       : [];
     // How to answer the other open fields, from the posting or page, shown with their queued questions.
     const notes = Array.isArray(args.notes) ? args.notes.filter((n: any) => isObject(n) && typeof n.ref === "string" && String(n.note ?? "").trim()).slice(0, 30).map((n: any) => ({ ref: n.ref, note: cut(n.note, 300).trim() })) : [];
-    return { question: { kind: "question", ref: target ? target.ref : null, text, optional: target?.required === false, actions, ...(choices.length ? { choices } : {}), ...(notes.length ? { notes } : {}) } };
+    return { question: { kind: "question", ref: target ? target.ref : null, text, optional: target?.required === false, actions, ...(choices.length ? { choices } : {}), ...(notes.length ? { notes } : {}) }, ...(canReaskQueued ? { reaskQueued: true } : {}) };
   };
 
   const findSavedAnswerId = (value: string): number | null => {
@@ -583,7 +606,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
       body = { ...body, user_reply: undefined, user_message: "Draft it for me: write the answer to the pending question yourself, as long as the question asks for, using only my profile, the job and my earlier answers. Never invent legal status, consent, employment, numbers or qualifications; ask if a needed fact is missing." };
     }
     if (body.user_message) st.instructions.push(cut(body.user_message, 2000));
-    st.typedLinks = addTypedLinks(addTypedLinks(st.typedLinks, body.user_message), body.user_reply);
+    st.typedLinks = addTypedLinks(addTypedLinks(st.typedLinks, body.user_message), unpackUserReply(body.user_reply).reply);
     const base = { guarded_commands: true, agent_engine: "ai_led", session_id: st.session, actions: [], filled: Object.values(st.filled), unresolved: [], question: null, ...(vision ? { want_screenshot: true, annotate_screenshot: true } : {}) };
     // A sign-in or verification the user must do on the page is theirs; the model is not asked.
     if (obs.blockers?.some((b: string) => b !== "captcha" || !hasApplicationFields(obs))) return { ...base, status: "ask_user", message: "", question: { kind: "blocker", text: "Complete the sign-in or verification on the page, then Continue." } };

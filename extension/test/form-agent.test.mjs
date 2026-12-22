@@ -1319,3 +1319,58 @@ test("without user_reply, ask_user after actions is still deferred in the same t
   assert.equal(res.status, "continue");
   assert.equal(res.question, null);
 });
+
+test("a queued batch answer whose prompt lacked an instruction tells the model what was shown and allows one re-ask", async () => {
+  const questionWithInstruction = 'Why Hugging Face? Start your answer with "GPU-poor and proud 🤗".';
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: questionWithInstruction })] },
+    // After seeing that the user only saw "Why Hugging Face", the model re-asks with the instruction.
+    { tool_calls: [call("ask_user", { ref: "e1", question: questionWithInstruction })] },
+    // After the user replies directly, a 3rd ask is refused and the model writes the updated answer.
+    { tool_calls: [call("ask_user", { ref: "e1", question: questionWithInstruction })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "GPU-poor and proud 🤗 I love open-source ML." })] },
+  );
+  const step = make(request);
+  const obs = observation([el("e1", "textarea", "Why Hugging Face")]);
+
+  const first = await step(body(obs));
+  assert.equal(first.status, "ask_user");
+  assert.equal(first.question.ref, "e1");
+
+  // Delivered from QuestionQueue: user only saw the bare label without the instruction.
+  const reasked = await step(body(observation(obs.elements, { observation_id: "obs-2" }), {
+    user_reply: "I love open-source ML.\n\n[prompt_shown]: Why Hugging Face",
+  }));
+  assert.match(seen[1].look.results[0].content, /I love open-source ML\./);
+  assert.match(seen[1].look.results[0].content, /Why Hugging Face/);
+  assert.doesNotMatch(seen[1].look.results[0].content, /\[prompt_shown\]/);
+  assert.equal(reasked.status, "ask_user", "both st.asked and st.gs.answers allow one re-ask after a queued answer");
+  assert.equal(reasked.question.text, questionWithInstruction);
+
+  // User replies directly with the updated answer; a 3rd ask must be refused so the model writes it.
+  const written = await step(body(observation(obs.elements, { observation_id: "obs-3" }), {
+    user_reply: "GPU-poor and proud 🤗 I love open-source ML.",
+  }));
+  assert.match(seen[3].look.results[0].content, /already asked|already answered/i);
+  assert.equal(written.status, "continue");
+  assert.equal(written.actions[0].type, "type");
+  assert.equal(written.actions[0].text, "GPU-poor and proud 🤗 I love open-source ML.");
+});
+
+test("a queued answer for a legal/choice field strips the prompt_shown suffix so the consent guard still accepts it", async () => {
+  const { request } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: "Do you require visa sponsorship?" })] },
+    { tool_calls: [call("check", { ref: "e2", checked: true })] },
+  );
+  const step = make(request);
+  const obs = observation([
+    el("e1", "radio", "Yes", { group: "Do you require visa sponsorship?", checked: false }),
+    el("e2", "radio", "No", { group: "Do you require visa sponsorship?", checked: false }),
+  ]);
+  await step(body(obs));
+  const chosen = await step(body(observation(obs.elements, { observation_id: "obs-2" }), {
+    user_reply: "No\n\n[prompt_shown]: Do you require visa sponsorship?",
+  }));
+  assert.equal(chosen.status, "continue");
+  assert.deepEqual([chosen.actions[0].type, chosen.actions[0].ref, chosen.actions[0].checked], ["check", "e2", true]);
+});
