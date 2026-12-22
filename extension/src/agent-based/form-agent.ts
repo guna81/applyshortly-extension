@@ -45,7 +45,7 @@ const unpackUserReply = (raw: unknown): { reply: string; promptShown: string } =
   return { reply: text.slice(0, idx), promptShown: text.slice(idx + SEEN_MARKER.length).trim() };
 };
 
-const blankState = (): any => ({ session: crypto.randomUUID(), messages: [], pending: [], carry: [], gs: newGuardState(), asked: [], answered: [], reaskedQueued: [], doneRefusals: 0, nudges: 0, questions: 0, tokens: 0, refusedTurns: 0, typedLinks: [], pages: {}, saved: {}, searchedAnswers: [], filled: {}, verified: {}, unverified: {}, observed: {}, pageContext: null, pageText: null, instructions: [] });
+const blankState = (): any => ({ session: crypto.randomUUID(), messages: [], pending: [], carry: [], gs: newGuardState(), asked: [], answered: [], reaskedQueued: [], fieldNotes: {}, doneRefusals: 0, nudges: 0, questions: 0, tokens: 0, refusedTurns: 0, typedLinks: [], pages: {}, saved: {}, searchedAnswers: [], filled: {}, verified: {}, unverified: {}, observed: {}, pageContext: null, pageText: null, instructions: [] });
 const clone = (value: any) => JSON.parse(JSON.stringify(value));
 const cut = (value: any, size: number) => String(value ?? "").slice(0, size);
 const isObject = (value: any): boolean => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -218,7 +218,7 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
           // The field's identity from when it was asked: refs can shift when the page changes before the reply arrives.
           st.answered.push({ ref: p.ref, key: questionKey(p.question), id: id ?? p.field ?? null, group: group ?? p.group ?? null, answer: cut(replyValue, 1000), ...(el && rejectedValue(obs, el) ? { replacement: true } : {}), ...(promptShown ? { fromQueue: true } : {}) });
           const queueNote = promptShown
-            ? ` Note: the user gave this answer earlier to a queued prompt that showed only ${JSON.stringify(cut(promptShown, 300))}, not your full question. If your question included an instruction or requirement from the posting/page that they did not see and this answer does not already satisfy it, call ask_user once more for this field to show that requirement and ask for an updated answer instead of writing this one.`
+            ? ` Note: the user gave this answer earlier to a queued prompt that showed ${JSON.stringify(cut(promptShown, 700))}. Use their answer as given unless your question included a posting/page instruction that was NOT in that queued prompt (if an instruction was missing and this answer does not already satisfy it, call ask_user once more for this field).`
             : "";
           content = `The user replied: ${JSON.stringify(cut(replyValue, 1000))}.${queueNote} If this answers the pending question, use it: a reply that is one of the field's own options is an answer to select, even one like "I don't wish to answer" (and if it declines without naming an option or says to skip or leave the question, leave the field as it is and do not ask about it again; when you finish, a required one goes in done's declined). When writing a plain answer and another independent open question follows, emit the write and ask_user for the next question together in this turn unless it is a search/typeahead picker or may reveal a conditional follow-up. If instead the user is asking a question, expressing confusion, or asking you to change or fix another field on the form, handle their request or answer them first — do NOT treat it as an answer to or skip of the pending field.`;
         } else {
@@ -675,13 +675,25 @@ export function formAgent(config: any, profile: any, job: any, request: (config:
         .map((f: any) => ({ label: f.name || "the open field", required: Boolean(f.required) }));
     } else if (response.status === "ask_user" && response.question?.ref) {
       // A field question also lists every other field still open on the page, so a run that stops for answers can put
-      // them all to the person together instead of one per session.
+      // them all to the person together instead of one per session. Persist notes by field identity so later ask_user
+      // turns (including after a close and reopen, when refs may shift) keep the posting/page instructions.
       const left = attention(obs);
       const notes: any[] = Array.isArray(plan.question?.notes) ? plan.question.notes : [];
+      const savedNotes = (st.fieldNotes ??= {});
+      for (const n of notes) {
+        const el = obs.elements.find((e: any) => e.ref === n.ref);
+        if (!el) continue;
+        savedNotes[guards.identity(obs, el)] = n.note;
+        const gKey = guards.groupKey(obs, el);
+        if (gKey) savedNotes[gKey] = n.note;
+      }
       const item = (f: any, required: boolean) => {
         const el = obs.elements.find((e: any) => e.ref === f.ref) ?? f;
         const choices = (el.group ? optionsOf(obs.elements, el).map((m: any) => m.name) : Array.isArray(el.options) ? el.options : []).filter(Boolean).slice(0, 30);
-        const note = notes.find((n: any) => n.ref === f.ref || (el.group && obs.elements.some((e: any) => e.ref === n.ref && e.group === el.group)))?.note;
+        const gKey = guards.groupKey(obs, el);
+        const note = notes.find((n: any) => n.ref === f.ref || (el.group && obs.elements.some((e: any) => e.ref === n.ref && e.group === el.group)))?.note
+          ?? savedNotes[guards.identity(obs, el)]
+          ?? (gKey ? savedNotes[gKey] : undefined);
         return { ref: f.ref, label: el.group || el.name || "the open field", role: el.role, required, ...(choices.length ? { options: choices } : {}), ...(note ? { note } : {}) };
       };
       response.unresolved = [...left.required.map((f: any) => item(f, true)), ...left.optional.map((f: any) => item(f, false))].filter((f: any) => f.role !== "file");

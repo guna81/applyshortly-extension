@@ -1374,3 +1374,69 @@ test("a queued answer for a legal/choice field strips the prompt_shown suffix so
   assert.equal(chosen.status, "continue");
   assert.deepEqual([chosen.actions[0].type, chosen.actions[0].ref, chosen.actions[0].checked], ["check", "e2", true]);
 });
+
+test("ask_user notes persist across close and reopen even when refs shift and the later ask_user passes notes: []", async () => {
+  let savedState = null;
+  const { request: req1 } = scripted({
+    tool_calls: [call("ask_user", {
+      ref: "e1",
+      question: "Are you eligible to work here?",
+      notes: [
+        { ref: "e3", note: 'Start your first answer with "GPU-poor and proud 🤗".' },
+        { ref: "e4", note: "Answer for France." },
+      ],
+    })],
+  });
+  const obs1 = observation([
+    el("e1", "radio", "Yes", { group: "Eligible to work?", checked: false }),
+    el("e2", "textbox", "How did you hear about us?"),
+    el("e3", "textarea", "Why Hugging Face"),
+    el("e4", "radio", "Yes", { group: "Work authorization", checked: false }),
+    el("e5", "radio", "No", { group: "Work authorization", checked: false }),
+  ]);
+  const first = await make(req1, { onState: (s) => { savedState = s; } })(body(obs1));
+  assert.equal(first.status, "ask_user");
+  assert.equal(first.unresolved.find((u) => u.label === "Why Hugging Face")?.note, 'Start your first answer with "GPU-poor and proud 🤗".');
+  assert.equal(first.unresolved.find((u) => u.label === "Work authorization")?.note, "Answer for France.");
+  assert.ok(savedState, "state was saved before close");
+
+  // Reopen: new agent instance from savedState, shifted refs, and model passes notes: [] on its 2nd ask_user.
+  const { request: req2 } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e12", question: "How did you hear about us?", notes: [] })] },
+    { tool_calls: [call("ask_user", { ref: "e11", question: "Are you eligible to work here?", notes: [{ ref: "e13", note: "Updated instruction." }] })] },
+  );
+  const obs2 = observation([
+    el("e11", "radio", "Yes", { group: "Eligible to work?", checked: false }),
+    el("e12", "textbox", "How did you hear about us?"),
+    el("e13", "textarea", "Why Hugging Face"),
+    el("e14", "radio", "No", { group: "Work authorization", checked: false }),
+    el("e15", "radio", "Yes", { group: "Work authorization", checked: false }),
+  ], { observation_id: "obs-2" });
+  const reopenedStep = make(req2, { state: savedState });
+  const reopened = await reopenedStep(body(obs2));
+  assert.equal(reopened.status, "ask_user");
+  assert.equal(reopened.unresolved.find((u) => u.label === "Why Hugging Face")?.note, 'Start your first answer with "GPU-poor and proud 🤗".');
+  assert.equal(reopened.unresolved.find((u) => u.label === "Work authorization")?.note, "Answer for France.");
+
+  // A newer note on a later ask_user overrides the persisted one.
+  const updated = await reopenedStep(body(observation(obs2.elements, { observation_id: "obs-3" })));
+  assert.equal(updated.unresolved.find((u) => u.label === "Why Hugging Face")?.note, "Updated instruction.");
+});
+
+test("queued prompt_shown preserves a long label plus posting note beyond 300 characters", async () => {
+  const longLabel = "Why Hugging Face, and where would you make the biggest difference in this role? Write it yourself, in your own words. We read every answer and we're after the specifics only you could give us, so generic or copy-pasted ones won't get far. 🤗";
+  const note = 'The posting asks you to start your first application answer with the exact phrase "GPU-poor and proud 🤗".';
+  const { request, seen } = scripted(
+    { tool_calls: [call("ask_user", { ref: "e1", question: `${longLabel} ${note}` })] },
+    { tool_calls: [call("type_text", { ref: "e1", text: "My answer." })] },
+  );
+  const step = make(request);
+  const obs = observation([el("e1", "textarea", longLabel)]);
+  await step(body(obs));
+  const written = await step(body(observation(obs.elements, { observation_id: "obs-2" }), {
+    user_reply: `My answer.\n\n[prompt_shown]: ${longLabel} (${note})`,
+  }));
+  assert.match(seen[1].look.results[0].content, /GPU-poor and proud/, "the note after a long label must not be truncated");
+  assert.equal(written.status, "continue");
+  assert.equal(written.actions[0].text, "My answer.");
+});
